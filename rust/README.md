@@ -41,6 +41,9 @@ These are deliberate:
 - **`.mjs` and `.cjs` files** are scanned.
 - **`edges`** shows the same scores as the main scan. The Ruby version leaves
   out temporal coupling there.
+- **`gate`** treats a file as high-scoring when its own score ranks it as
+  trunk or branch in that repo. The Ruby version looks for a score of 0.75 or
+  more, which many repos rarely reach.
 - **Folders with fewer than five files, or outside git,** can be scanned, with
   a warning. The Ruby version refuses them.
 - **`--coverage` with `--ruby-coverage`** is an error. The Ruby version uses
