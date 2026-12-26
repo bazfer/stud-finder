@@ -306,6 +306,7 @@ fn read_history(
             max_commit_files: cli.coupling_max_commit_files,
             min_co_changes: cli.coupling_min_commits,
             coupling_threshold: cli.coupling_threshold,
+            use_cache: !cli.no_cache,
         },
     );
     const GIT_ERROR: &str =
@@ -409,6 +410,7 @@ fn read_newness(
         sf_newness::NewnessConfig {
             days: cli.new_file_days,
             min_commits: cli.new_file_min_commits,
+            use_cache: !cli.no_cache,
             ..Default::default()
         },
     );

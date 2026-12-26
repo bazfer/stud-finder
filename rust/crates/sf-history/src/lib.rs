@@ -1,7 +1,6 @@
 //! Git-history signals for stud-finder: churn (commits + lines) and
-//! temporal coupling (files that usually change together). One-shot
-//! analysis — no sidecar persistence, no daemon. Shells out to `git log`
-//! once and derives both signals from the same output stream.
+//! temporal coupling (files that usually change together). Both come from
+//! one read of the git log, through `sf-gitlog`.
 //!
 //! Parity targets (bazfer/stud-finder, main branch, 2026-11-12):
 //!
@@ -33,7 +32,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 /// Default churn window — matches Ruby CLI default `--churn-days 180`.
 pub const DEFAULT_WINDOW_DAYS: u64 = 180;
@@ -60,6 +58,8 @@ pub struct HistoryConfig {
     pub max_commit_files: usize,
     pub min_co_changes: usize,
     pub coupling_threshold: f64,
+    /// Keep what each commit changed for the next scan.
+    pub use_cache: bool,
 }
 
 impl Default for HistoryConfig {
@@ -69,6 +69,7 @@ impl Default for HistoryConfig {
             max_commit_files: BULK_COMMIT_THRESHOLD,
             min_co_changes: MIN_CO_CHANGES,
             coupling_threshold: COUPLING_THRESHOLD,
+            use_cache: false,
         }
     }
 }
@@ -168,61 +169,50 @@ pub fn analyze_with_config(
     let window_days = config.window_days;
     let file_set: HashSet<PathBuf> = files.iter().map(|p| p.to_path_buf()).collect();
 
-    let since_arg = format!("--since={window_days} days ago");
-    // `--relative` makes git emit paths relative to the `-C` directory
-    // instead of the repository root. The CLI's file_set is keyed by
-    // paths relative to the scan root (which may be a subdirectory of
-    // the repo), so without this a sub-directory scan would silently
-    // drop every entry. Fixes Ohm's P2 on PR #79.
-    let args = [
-        "-C",
-        repo_root.to_str().unwrap_or("."),
-        "-c",
-        "core.quotepath=off",
-        "log",
-        &since_arg,
-        "--format=%x00%H",
-        "--numstat",
-        "--no-merges",
-        "--find-renames",
-        "--diff-filter=ACDMR",
-        "--relative",
-    ];
-
-    let output = match Command::new("git").args(args).stdin(Stdio::null()).output() {
-        Ok(o) => o,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return HistoryReport {
-                warnings: vec![HistoryWarning::GitNotFound],
-                ..Default::default()
-            };
-        }
+    let since = format!("--since={window_days} days ago");
+    let query = sf_gitlog::Query {
+        commits: &[&since],
+        // `--relative` makes git emit paths relative to the `-C` directory
+        // instead of the repository root. The CLI's file_set is keyed by
+        // paths relative to the scan root (which may be a subdirectory of
+        // the repo), so without this a sub-directory scan would silently
+        // drop every entry. Fixes Ohm's P2 on PR #79.
+        changes: &[
+            "--numstat",
+            "--find-renames",
+            "--diff-filter=ACDMR",
+            "--relative",
+        ],
+        use_cache: config.use_cache,
+    };
+    let commits = match sf_gitlog::read(repo_root, &query) {
+        Ok(commits) => commits,
         Err(err) => {
+            let warning = match err {
+                sf_gitlog::Error::GitNotFound => HistoryWarning::GitNotFound,
+                // The common case for a caller passing a non-repo path:
+                // its own variant lets the CLI print a friendlier message.
+                sf_gitlog::Error::Failed(stderr) if stderr.contains("not a git repository") => {
+                    HistoryWarning::NotAGitRepo
+                }
+                sf_gitlog::Error::Failed(stderr) => HistoryWarning::GitFailed(stderr),
+            };
             return HistoryReport {
-                warnings: vec![HistoryWarning::GitFailed(err.to_string())],
+                warnings: vec![warning],
                 ..Default::default()
             };
         }
     };
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        // `fatal: not a git repository` is the common case for a
-        // caller passing a non-repo path — surface it as its own
-        // warning variant so the CLI can print a friendlier message.
-        if stderr.contains("not a git repository") {
-            return HistoryReport {
-                warnings: vec![HistoryWarning::NotAGitRepo],
-                ..Default::default()
-            };
-        }
-        return HistoryReport {
-            warnings: vec![HistoryWarning::GitFailed(stderr.trim().to_string())],
-            ..Default::default()
-        };
+    let mut log = Vec::new();
+    for commit in &commits {
+        log.push(0);
+        log.extend(commit.hash.as_bytes());
+        log.push(b'\n');
+        log.extend(&commit.changes);
+        log.push(b'\n');
     }
-
-    parse_log(&output.stdout, &file_set, config)
+    parse_log(&log, &file_set, config)
 }
 
 fn parse_log(stdout: &[u8], file_set: &HashSet<PathBuf>, config: HistoryConfig) -> HistoryReport {
@@ -239,7 +229,7 @@ fn parse_log(stdout: &[u8], file_set: &HashSet<PathBuf>, config: HistoryConfig) 
     let mut co_matrix: HashMap<(PathBuf, PathBuf), usize> = HashMap::new();
     let mut bulk_commits_skipped: usize = 0;
 
-    // Commit records are prefixed by a NUL from `%x00%H`. Split on NUL
+    // Commit records are prefixed by a NUL. Split on NUL
     // and skip the first (empty) chunk before the first commit.
     for chunk in stdout.split(|&b| b == 0u8).skip(1) {
         if chunk.is_empty() {

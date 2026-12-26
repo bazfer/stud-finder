@@ -105,6 +105,8 @@ pub struct NewnessConfig {
     /// drift with wall-clock. In production callers pass the real
     /// current time.
     pub now_epoch: u64,
+    /// Keep what each commit changed for the next scan.
+    pub use_cache: bool,
 }
 
 impl Default for NewnessConfig {
@@ -117,6 +119,7 @@ impl Default for NewnessConfig {
             days: DEFAULT_DAYS,
             min_commits: DEFAULT_MIN_COMMITS,
             now_epoch,
+            use_cache: false,
         }
     }
 }
@@ -148,39 +151,33 @@ pub fn analyze(repo_root: &Path, files: &[&Path], config: NewnessConfig) -> Newn
     // instead.
     let analysis_prefix = analysis_root_prefix(repo_root);
 
-    let output = match Command::new("git")
-        .args([
-            "-C",
-            repo_root.to_str().unwrap_or("."),
-            "-c",
-            "core.quotepath=off",
-            "log",
-            "--format=%x1e%ct",
-            "--name-status",
-            "--find-renames",
-            "--diff-filter=ACMRD",
-            "--no-merges",
-        ])
-        .output()
-    {
-        Ok(out) => out,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return disabled_report(files, NewnessWarning::GitNotFound);
-        }
-        Err(err) => return disabled_report(files, NewnessWarning::GitFailed(err.to_string())),
+    let query = sf_gitlog::Query {
+        commits: &[],
+        changes: &["--name-status", "--find-renames", "--diff-filter=ACMRD"],
+        use_cache: config.use_cache,
     };
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-        let warning = if stderr.contains("not a git repository") {
-            NewnessWarning::NotAGitRepo
-        } else {
-            NewnessWarning::GitFailed(stderr.trim().to_string())
-        };
-        return disabled_report(files, warning);
+    let commits = match sf_gitlog::read(repo_root, &query) {
+        Ok(commits) => commits,
+        Err(err) => {
+            let warning = match err {
+                sf_gitlog::Error::GitNotFound => NewnessWarning::GitNotFound,
+                sf_gitlog::Error::Failed(stderr) if stderr.contains("not a git repository") => {
+                    NewnessWarning::NotAGitRepo
+                }
+                sf_gitlog::Error::Failed(stderr) => NewnessWarning::GitFailed(stderr),
+            };
+            return disabled_report(files, warning);
+        }
+    };
+    let mut log = Vec::new();
+    for commit in &commits {
+        log.extend(format!("\x1e{}\n", commit.time).bytes());
+        log.extend(&commit.changes);
+        log.push(b'\n');
     }
 
     let file_set: HashSet<PathBuf> = files.iter().map(|p| p.to_path_buf()).collect();
-    let history = parse_history(&output.stdout, &file_set, analysis_prefix.as_deref());
+    let history = parse_history(&log, &file_set, analysis_prefix.as_deref());
 
     let metadata = files
         .iter()

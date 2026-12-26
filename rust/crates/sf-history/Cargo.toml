@@ -9,6 +9,7 @@ repository.workspace = true
 description = "Git-history-driven signals (churn + temporal coupling) for stud-finder."
 
 [dependencies]
+sf-gitlog.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
