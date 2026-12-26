@@ -259,3 +259,41 @@ fn no_js_files_keeps_only_ruby_section() {
     );
     assert_eq!(language_of(&rows, "a.rb"), "ruby");
 }
+
+#[test]
+fn imports_resolve_the_way_node_and_typescript_do() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let write = |path: &str, source: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, source).unwrap();
+    };
+    write("src/user.service.ts", "export const a = 1;");
+    write("src/compiled.ts", "export const a = 1;");
+    write("src/plain.ts", "export const a = 1;");
+    write("src/widgets/index.js", "");
+    write("src/widgets.js", "");
+    write("pkg/package.json", r#"{"main": "./lib/start.js"}"#);
+    write("pkg/lib/start.js", "");
+    write(
+        "src/app.ts",
+        "import { a } from './user.service'; import { a as b } from './compiled.js'; f(a, b);",
+    );
+    write(
+        "src/main.js",
+        "require('./plain.js'); require('./widgets/'); require('../pkg');",
+    );
+
+    let (_, rows) = parse_csv(&run_csv(root));
+    for (path, fan_in) in [
+        ("src/user.service.ts", 1),
+        ("src/compiled.ts", 1),
+        ("src/plain.ts", 0),
+        ("src/widgets/index.js", 1),
+        ("src/widgets.js", 0),
+        ("pkg/lib/start.js", 1),
+    ] {
+        assert_eq!(fan_in_of(&rows, path), fan_in, "{path}");
+    }
+}

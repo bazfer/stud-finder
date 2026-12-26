@@ -1,18 +1,14 @@
 //! stud-finder CLI (Rust port, work in progress).
 //!
-//! Current behaviour: walks a path, parses every Ruby file with `sf-ruby`,
-//! builds a `sf-core::DependencyGraph`, pulls churn + coupling signals
-//! from `sf-history` over the same repo, scores it with `sf-score`, and
-//! prints the
-//! `class | score | fan_in | fan_out | complexity | churn | coupling | file`
-//! table sorted by (class rank, score desc, path asc). JS/TS files are
-//! still unprocessed this slice — they land with `sf-js` in a later PR.
+//! `scan` analyses the repository and `output` prints the result. This file
+//! parses the options, collects the files and applies the output filters.
 
 // Tests sit mid-file so the exclusion regression lives right next to
 // the `analyze_ruby_source` function it exercises; print helpers follow.
 #![allow(clippy::items_after_test_module)]
 
 mod output;
+mod scan;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -21,8 +17,8 @@ use std::process::{Command, Stdio};
 use anyhow::Result;
 use clap::Parser;
 use sf_core::{DependencyGraph, FileRef, Language};
-use sf_history::{DEFAULT_WINDOW_DAYS, HistoryWarning};
-use sf_score::{CouplingSignal, ScoredFile, Scorer, Signals};
+use sf_history::DEFAULT_WINDOW_DAYS;
+use sf_score::ScoredFile;
 use walkdir::WalkDir;
 
 use output::{OutputFormat, Sections, WarningPayload};
@@ -31,31 +27,6 @@ use output::{OutputFormat, Sections, WarningPayload};
 /// prints this and exits 0. Keep in sync with
 /// `lib/stud_finder/version.rb`.
 pub const VERSION: &str = "0.7.0";
-
-/// Outcome of the one-shot "is the repo shallow and what do we do
-/// about it?" decision that runs before either section's newness
-/// analyze call. Matches the four branches of Ruby
-/// `apply_newness`'s shallow switch (`cli.rb:557`): newness-off, no
-/// shallow, auto-unshallow success, auto-unshallow skipped or
-/// failed. Both "disabled" variants cause JS and Ruby sections to
-/// receive empty newness metadata — matching Ruby, which takes the
-/// disabled branch once and reuses it across both languages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ShallowHandling {
-    /// Not shallow, OR newness is disabled and we don't care, OR
-    /// `git fetch --unshallow` succeeded. Either way, downstream
-    /// newness calls should run normally.
-    NotApplicable,
-    /// Shallow + `--no-auto-unshallow`: user explicitly skipped
-    /// the fetch. Emit only `shallow_clone_newness_disabled`.
-    SkippedByFlag,
-    /// Shallow + unshallow attempt succeeded. Proceed normally.
-    Unshallowed,
-    /// Shallow + unshallow attempt failed/timed-out/git-missing.
-    /// Emit BOTH `shallow_clone_newness_disabled` and
-    /// `shallow_clone_unshallow_failed`.
-    AttemptedAndFailed,
-}
 
 #[derive(Parser, Debug)]
 #[command(
@@ -76,6 +47,9 @@ struct Cli {
     /// and treats the value as if it were passed to `--ruby-coverage`.
     #[arg(long = "coverage")]
     coverage: Option<PathBuf>,
+    /// Path to a JavaScript coverage report, in the same formats.
+    #[arg(long = "js-coverage")]
+    js_coverage: Option<PathBuf>,
     /// Output format for the final rows. `table` keeps the human
     /// output (default), `json` emits a `{meta, warnings, ruby,
     /// javascript}` root, `csv` and `markdown` emit Ruby-contract
@@ -249,8 +223,6 @@ fn main() -> Result<()> {
     };
 
     let collect_result = collect(&path, &cli.excludes);
-    let files = collect_result.files;
-    let default_excluded_count = collect_result.default_excluded;
 
     // Ruby `validate_filter_options!` rejects --diff-base combined
     // with --only (cli.rb:395-396). Match the same hard error so
@@ -285,474 +257,64 @@ fn main() -> Result<()> {
     let only_paths: Option<Vec<String>> = only_paths_raw
         .as_ref()
         .map(|paths| rebase_filter_paths(paths, &path));
-    // Score the Ruby graph on its own — JS/TS files are unprocessed in
-    // this slice and must NOT participate in the percentile calculation
-    // (they would otherwise pin a fan_in=0/fan_out=0 row into the
-    // distribution and depress Ruby percentiles). sf-js builds its own
-    // graph in a later slice; each language gets its own ranking
-    // section, matching the Ruby implementation.
-    let (graph, complexity, ruby_skipped) = build_signals(&path, &files, !cli.no_rails_inference);
-
-    // Pull churn + coupling from git history over the same registered
-    // Ruby files. A non-git-repo or missing `git` degrades to zero
-    // signals with a stderr warning — the run still completes.
-    let ruby_paths: Vec<PathBuf> = graph.files().map(Path::to_path_buf).collect();
-    let ruby_refs: Vec<&Path> = ruby_paths.iter().map(PathBuf::as_path).collect();
-    // Honor --coupling-threshold / --coupling-min-commits /
-    // --coupling-max-commit-files by building a HistoryConfig once.
-    // Defaults match Ruby's.
-    let history_cfg = sf_history::HistoryConfig {
-        window_days: cli.churn_days,
-        max_commit_files: cli.coupling_max_commit_files,
-        min_co_changes: cli.coupling_min_commits,
-        coupling_threshold: cli.coupling_threshold,
-    };
-    let history = sf_history::analyze_with_config(&path, &ruby_refs, history_cfg);
-    for warning in &history.warnings {
-        match warning {
-            HistoryWarning::BulkCommitsSkipped {
-                count,
-                max_commit_files,
-            } => {
-                eprintln!(
-                    "stud-finder: {count} bulk commits (> {max_commit_files} files) skipped from coupling"
-                );
-                warnings.push(WarningPayload {
-                    code: "temporal_coupling_bulk_commits_skipped".into(),
-                    message: format!(
-                        "one or more bulk commits were skipped while computing temporal coupling \
-                         ({count} skipped; max_commit_files={max_commit_files})"
-                    ),
-                });
-            }
-            HistoryWarning::NotAGitRepo => {
-                eprintln!(
-                    "stud-finder: {} is not a git repository; churn + coupling signals are skipped",
-                    path.display()
-                );
-                warnings.push(WarningPayload {
-                    code: "git_error".into(),
-                    message: "git command failed while computing temporal coupling; \
-                              coupling is unavailable"
-                        .into(),
-                });
-            }
-            HistoryWarning::GitNotFound => {
-                eprintln!(
-                    "stud-finder: `git` not found in PATH; churn + coupling signals are skipped"
-                );
-                warnings.push(WarningPayload {
-                    code: "git_not_found".into(),
-                    message: "git was not found in PATH while computing temporal coupling; \
-                              coupling is unavailable"
-                        .into(),
-                });
-            }
-            HistoryWarning::GitFailed(msg) => {
-                eprintln!("stud-finder: git log failed: {msg}");
-                warnings.push(WarningPayload {
-                    code: "git_error".into(),
-                    message: "git command failed while computing temporal coupling; \
-                              coupling is unavailable"
-                        .into(),
-                });
-            }
-        }
-    }
-    let coupling: HashMap<PathBuf, CouplingSignal> = history
-        .coupling
-        .into_iter()
-        .map(|(k, v)| {
-            (
-                k,
-                CouplingSignal {
-                    partner: v.partner,
-                    ratio: v.ratio,
-                    co_changes: v.co_changes,
-                    partners: v.partners,
-                },
-            )
-        })
-        .collect();
-
-    // Coverage (optional, from --coverage flag). `None` means the
-    // flag wasn't provided — coverage + interaction stay out of the
-    // composite. `Some(_)` activates both signals even if the loaded
-    // report ended up empty (Ruby `coverage_available? = !@coverage.nil?`
-    // semantics).
-    let coverage = load_coverage(coverage_path.as_deref(), &path, &ruby_refs);
-
-    // LOC pass — non-blank line count per Ruby file. Ruby
-    // `LocCounter#non_blank_lines`. Unreadable files map to 0 and
-    // land in the ScoredFile row anyway so a rename-at-scan-time
-    // doesn't drop the row from the output.
-    let loc = count_loc(&path, &ruby_refs);
-
-    // Cache the active-signal booleans BEFORE Signals is moved into
-    // the scorer — the composite's active-weight renormalization and
-    // the `meta.formula` label both read these flags. Keeping them
-    // alongside `coverage_available` removes the earlier post-hoc
-    // row inspection.
-    let has_ruby_complexity = !complexity.is_empty();
-    let has_ruby_churn = !history.churn_commits.is_empty() || !history.churn_lines.is_empty();
-    let has_ruby_coupling = !coupling.is_empty();
-    let signals = Signals {
-        graph: &graph,
-        complexity,
-        churn_commits: history.churn_commits,
-        churn_lines: history.churn_lines,
-        coupling,
-        coverage,
-        loc,
-    };
-    let coverage_for_newness = signals.coverage.clone();
-    let coverage_available = signals.coverage.is_some();
-    // Honor `--trunk-threshold` + `--branch-threshold` by converting
-    // from Ruby's 0-100 percentile integers to the sf-score 0.0-1.0
-    // floats the composite classification uses. Custom weights (if
-    // any) overlay on top of either `--weights` or the Ruby defaults.
-    // Walk raw ARGV so weight flags apply in the user's declared
-    // order. Ruby `OptionParser` mutates `@options[:weights]` as it
-    // encounters each flag; a later `--weights` REPLACES whatever
-    // earlier `--coupling-weight` / `--interaction-weight` set, and
-    // vice versa. clap's derive collapses to final values, losing
-    // the order needed for parity. Caught as Ohm's P2 on PR #90.
-    let (effective_raw, use_custom_weights) = apply_weight_overrides_in_argv_order()
+    let mut scan = scan::scan(&cli, &path, &collect_result, coverage_path.as_deref())
         .unwrap_or_else(|err| {
             eprintln!("{err}");
             std::process::exit(2);
         });
-    // Ruby `validate_weights!` fires only when `--weights` provided
-    // a full-vector replacement — not for the per-key overlay flags
-    // alone. The full-vector check enforces sum-to-1.0 within 0.001
-    // AND rejects positive coverage/interaction without coverage.
-    // Gate on `--weights` presence, not on `use_custom_weights`.
-    // Caught as Ohm's P2 on PR #90.
-    let full_weights_override = cli.weights.is_some();
-    if full_weights_override {
-        // Use the ACTUAL cached signal state — sf-history already
-        // computed `has_ruby_coupling` and we know whether coverage
-        // loaded. Previously we used a proxy
-        // (`effective_raw.coupling > 0.0`) which let a
-        // coupling-only vector against a coupling-less repo slip
-        // through and silently fall back to default weights in
-        // safe_normalize. Ruby raises
-        // `active weights must be greater than 0.0.` on this.
-        // Caught as Ohm's P2 on PR #90 r3.
-        if let Err(msg) =
-            effective_raw.validate_full_override(coverage_available, has_ruby_coupling)
-        {
-            eprintln!("{msg}");
-            std::process::exit(2);
-        }
-    }
-    let _ = cli.interaction_weight;
-    let _ = cli.coupling_weight;
-    let scorer = {
-        let mut s = Scorer::with_floors(
-            cli.trunk_threshold as f64 / 100.0,
-            cli.branch_threshold as f64 / 100.0,
-            sf_score::FAN_IN_FLOOR,
-            sf_score::COMPLEXITY_FLOOR,
-        );
-        if use_custom_weights {
-            s = s.with_weights(effective_raw);
-        }
-        s
-    };
-    let scored = scorer.score_with_signals(signals);
-    let mut ruby_rows = scored;
-
-    // Newness config: honor `--new-file-days` + `--new-file-min-commits`,
-    // skip the sf-newness analyze call entirely when `--no-newness`
-    // is set (matches Ruby `@options[:newness] = false` which short-
-    // circuits `Newness::Analyzer#analyze` and leaves rows with
-    // `new_file: false`).
-    let newness_cfg = sf_newness::NewnessConfig {
-        days: cli.new_file_days,
-        min_commits: cli.new_file_min_commits,
-        now_epoch: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0),
-    };
-
-    // Shallow-clone handling runs ONCE per scan, BEFORE either
-    // section's analyze call — matching Ruby `apply_newness` which
-    // calls `attempt_unshallow` once and shares the resulting metadata
-    // across both sections. Doing it per-section would re-emit the
-    // warnings and re-run the fetch for each language.
-    //
-    // Ruby `attempt_unshallow` + `--no-auto-unshallow` behavior:
-    //   no_newness       → skip the shallow dance entirely
-    //   shallow + auto   → `git fetch --unshallow` (45s, SIGTERM→SIGKILL)
-    //                        success → proceed normally
-    //                        failure → emit BOTH warnings, disabled
-    //   shallow + no-auto → emit ONE warning, disabled
-    //   not-shallow      → proceed normally
-    let shallow_handling: ShallowHandling = if cli.no_newness {
-        ShallowHandling::NotApplicable
-    } else if sf_newness::is_shallow_repository(&path) {
-        if cli.no_auto_unshallow {
-            ShallowHandling::SkippedByFlag
-        } else {
-            eprintln!(
-                "stud-finder: auto-unshallow: fetching full history to compute evidence (use --no-auto-unshallow to skip)"
-            );
-            match sf_newness::attempt_unshallow(&path) {
-                Ok(()) => ShallowHandling::Unshallowed,
-                Err(err) => {
-                    eprintln!("stud-finder: auto-unshallow failed: {err}");
-                    ShallowHandling::AttemptedAndFailed
-                }
-            }
-        }
-    } else {
-        ShallowHandling::NotApplicable
-    };
-
-    // Emit the shallow-related warnings (newness_disabled on either
-    // disabled case, plus unshallow_failed on the attempt-failure
-    // case). Wording matches Ruby `SHALLOW_CLONE_WARNING` and
-    // `UNSHALLOW_FAILED_WARNING` in `lib/stud_finder/newness.rb`.
-    match shallow_handling {
-        ShallowHandling::SkippedByFlag | ShallowHandling::AttemptedAndFailed => {
-            eprintln!(
-                "stud-finder: shallow git clone detected; newness rules disabled (use fetch-depth: 0 in CI for full newness behavior)"
-            );
-            warnings.push(WarningPayload {
-                code: "shallow_clone_newness_disabled".into(),
-                message: "shallow git clone detected; newness rules disabled \
-                          (use fetch-depth: 0 in CI for full newness behavior)"
-                    .into(),
-            });
-        }
-        ShallowHandling::NotApplicable | ShallowHandling::Unshallowed => {}
-    }
-    if matches!(shallow_handling, ShallowHandling::AttemptedAndFailed) {
-        warnings.push(WarningPayload {
-            code: "shallow_clone_unshallow_failed".into(),
-            message: "auto-unshallow failed; evidence unavailable \
-                      (use fetch-depth: 0 in CI or pass --no-auto-unshallow)"
-                .into(),
-        });
-    }
-
-    let newness_disabled_by_shallow = matches!(
-        shallow_handling,
-        ShallowHandling::SkippedByFlag | ShallowHandling::AttemptedAndFailed
+    let file_count = scan.ruby.rows.len() + scan.js.rows.len();
+    let weights = *scan.weights();
+    let coverage_available =
+        output::report_coverage_available(scan.ruby.coverage_available, scan.js.coverage_available);
+    let formula = output::formula_label(
+        coverage_available,
+        weights.coupling.is_some_and(|weight| weight > 0.0),
     );
-    let newness_report = if cli.no_newness || newness_disabled_by_shallow {
-        // Empty report with no metadata — apply_newness becomes a
-        // no-op pass on the base classification. We DON'T call
-        // sf_newness::analyze on a known-shallow handled repo: Ruby
-        // short-circuits identically, and calling analyze would
-        // re-emit the ShallowClone warning we've already surfaced.
-        sf_newness::NewnessReport::default()
-    } else {
-        sf_newness::analyze(&path, &ruby_refs, newness_cfg)
-    };
-    // Any residual non-shallow warnings from analyze. ShallowClone
-    // should never appear here (we only call analyze when known-not-
-    // shallow or when unshallow succeeded), but leave the arm as a
-    // safety net.
-    for warning in &newness_report.warnings {
-        match warning {
-            sf_newness::NewnessWarning::ShallowClone => {
-                eprintln!(
-                    "stud-finder: shallow git clone detected post-unshallow; newness rules disabled (use fetch-depth: 0 in CI for full newness behavior)"
-                );
-                warnings.push(WarningPayload {
-                    code: "shallow_clone_newness_disabled".into(),
-                    message: "shallow git clone detected; newness rules disabled \
-                              (use fetch-depth: 0 in CI for full newness behavior)"
-                        .into(),
-                });
-            }
-            sf_newness::NewnessWarning::NotAGitRepo => {
-                eprintln!("stud-finder: not a git repository; newness signals skipped");
-            }
-            sf_newness::NewnessWarning::GitNotFound => {
-                eprintln!("stud-finder: `git` not found in PATH; newness signals skipped");
-            }
-            sf_newness::NewnessWarning::GitFailed(msg) => {
-                eprintln!("stud-finder: git log failed during newness: {msg}");
-            }
-        }
-    }
-    sf_score::apply_newness(&mut ruby_rows, &newness_report.metadata, &graph, |p| {
-        coverage_for_newness
-            .as_ref()
-            .map(|m| m.contains_key(p))
-            .unwrap_or(false)
-    });
-    sort_rows(&mut ruby_rows);
-    // Assign ranks AFTER the primary sort but BEFORE any filters
-    // (`--top`, `--diff-base`). Preserving pre-filter ranks is the
-    // Ruby contract: a `--diff-base`-filtered output can legitimately
-    // land ranks like 1, 7, 23 rather than being renumbered. Caught
-    // as Ohm's P1 on PR #85.
-    assign_ranks(&mut ruby_rows);
-    let ruby_total_analyzed = ruby_rows.len();
+    warnings.append(&mut scan.warnings);
 
-    // Build the JavaScript section on its own graph + complexity so
-    // JS files don't pool into the Ruby percentile distribution.
-    let (js_graph, js_complexity, js_skipped) = build_js_signals(&path, &files);
-    // Per-section signal flags, captured BEFORE Signals is moved
-    // into the JS scorer. Needed so a JS-only repository reports JS
-    // weights (nonzero complexity) rather than falling back to the
-    // Ruby-section flags (all zero). Matches Ruby's
-    // `analysis.ruby.weights || analysis.javascript.weights`.
-    let has_js_complexity = !js_complexity.is_empty();
-    let mut js_rows: Vec<ScoredFile> = if js_graph.files().count() > 0 {
-        let js_paths: Vec<PathBuf> = js_graph.files().map(Path::to_path_buf).collect();
-        let js_refs: Vec<&Path> = js_paths.iter().map(PathBuf::as_path).collect();
-        let js_loc = count_loc(&path, &js_refs);
-        let js_signals = Signals {
-            graph: &js_graph,
-            complexity: js_complexity,
-            churn_commits: HashMap::new(),
-            churn_lines: HashMap::new(),
-            coupling: HashMap::new(),
-            coverage: None,
-            loc: js_loc,
-        };
-        // Per-section active-total check: the JS section runs
-        // without coverage and without coupling data in this port,
-        // so a `--weights` vector whose mass sits entirely in
-        // coverage/coupling leaves JS with a zero active total.
-        // Ruby `Scorer#normalize_weights` raises on that; previously
-        // safe_normalize silently fell back to defaults, producing
-        // JS rows scored by DEFAULT structural weights while
-        // `meta.weights` reported the user's custom vector. Caught
-        // as Ohm's P2 on PR #90 r3.
-        if use_custom_weights {
-            if let Err(msg) = effective_raw.validate_active_total(false, false) {
-                eprintln!("{msg}");
-                std::process::exit(2);
-            }
-        }
-        let mut rows = scorer.score_with_signals(js_signals);
-        // Reuse the Ruby-section shallow handling: if the Ruby pass
-        // already decided newness must be disabled (shallow + skipped
-        // or shallow + unshallow-failed), JS gets the same disabled
-        // metadata. Matches Ruby `apply_newness` which shares one
-        // shallow-check + one unshallow attempt across both sections.
-        let js_newness = if cli.no_newness || newness_disabled_by_shallow {
-            sf_newness::NewnessReport::default()
-        } else {
-            sf_newness::analyze(&path, &js_refs, newness_cfg)
-        };
-        sf_score::apply_newness(&mut rows, &js_newness.metadata, &js_graph, |_| false);
-        sort_rows(&mut rows);
-        assign_ranks(&mut rows);
-        rows
-    } else {
-        Vec::new()
-    };
-    let js_total_analyzed = js_rows.len();
-
-    // --- `--only` filter. Ruby and this port both reject combining
-    //     with --diff-base, so --only is always applied standalone
-    //     (gated by the mutual-exclusion check above). Paths were
-    //     already rebased from repo-root to scan-root earlier.
-    if let Some(only) = only_paths.as_ref() {
-        use std::collections::HashSet;
-        // Empty --only list (user passed `--only ""` or `","`) is a
-        // valid filter meaning "match nothing" — Ruby emits zero rows
-        // with a `diff_filter_empty` warning. Emit the warning and
-        // clear both section row vectors.
-        if only.is_empty() {
-            eprintln!("Note: --only was empty; nothing to filter on.");
-            warnings.push(WarningPayload {
-                code: "diff_filter_empty".into(),
-                message: "diff filter matched no changed files; output rows are empty".into(),
-            });
-            ruby_rows.clear();
-            js_rows.clear();
-        } else {
-            let keep: HashSet<PathBuf> = only.iter().map(PathBuf::from).collect();
-            let before_ruby = ruby_rows.len();
-            let before_js = js_rows.len();
-            ruby_rows.retain(|r| keep.contains(&r.path));
-            js_rows.retain(|r| keep.contains(&r.path));
-            if ruby_rows.is_empty() && js_rows.is_empty() && (before_ruby + before_js) > 0 {
-                eprintln!(
-                    "Note: --only matched no scored files. The listed paths may be unscorable (docs, config, migrations) or outside this scan root."
-                );
-                warnings.push(WarningPayload {
-                    code: "diff_no_scored_files".into(),
-                    message: "diff matched no scored files; the PR may only touch unscorable files"
-                        .into(),
-                });
-            }
-        }
-    }
-
-    // --- Diff-base filter (applied BEFORE --top) ---
-    // An explicitly-requested --diff-base that CAN'T be satisfied
-    // (missing git, non-repo, bad ref) is a hard failure: exit
-    // non-zero rather than silently emitting the whole repo. Matches
-    // Ruby `Diff` which raises on the same conditions. An empty-but-
-    // successful diff is a valid filter — the result is the empty
-    // set, not "no filter".
-    if let Some(base) = cli.diff_base.as_deref() {
-        match diff_names(&path, base) {
-            Ok(changed) => {
-                ruby_rows.retain(|r| changed.contains(&r.path));
-                js_rows.retain(|r| changed.contains(&r.path));
-            }
+    // Rows are filtered after scoring, so ranks and percentiles still
+    // describe the whole repo. A diff that can't be computed is an error:
+    // quietly emitting every row would look like an unfiltered result.
+    let changed_paths: Option<HashSet<PathBuf>> = match cli.diff_base.as_deref() {
+        Some(base) => match diff_names(&path, base) {
+            Ok(changed) => Some(changed),
             Err(err) => {
                 eprintln!("stud-finder: --diff-base failed: {err}");
                 std::process::exit(2);
             }
+        },
+        None => only_paths.map(|paths| paths.iter().map(PathBuf::from).collect()),
+    };
+    if let Some(keep) = &changed_paths {
+        scan.ruby.rows.retain(|r| keep.contains(&r.path));
+        scan.js.rows.retain(|r| keep.contains(&r.path));
+        if keep.is_empty() {
+            eprintln!("Note: the filter contains no files. Nothing to show.");
+            warnings.push(WarningPayload {
+                code: "diff_filter_empty".into(),
+                message: "diff filter matched no changed files; output rows are empty".into(),
+            });
+        } else if scan.ruby.rows.is_empty() && scan.js.rows.is_empty() {
+            eprintln!(
+                "Note: no scored files matched the filter. The paths may be unscorable (docs, config, migrations) or outside this scan root."
+            );
+            warnings.push(WarningPayload {
+                code: "diff_no_scored_files".into(),
+                message: "diff matched no scored files; the PR may only touch unscorable files"
+                    .into(),
+            });
         }
     }
 
     // --- Top-N filter (applied per section, AFTER diff filter) ---
     if let Some(n) = cli.top {
-        ruby_rows.truncate(n);
-        js_rows.truncate(n);
+        scan.ruby.rows.truncate(n);
+        scan.js.rows.truncate(n);
     }
 
     // --- Emit ---
     let analyzed_at = current_iso8601_utc();
     let analyzed_date = analyzed_at.get(0..10).unwrap_or(&analyzed_at).to_string();
-    // Active-signal booleans drive the `meta.weights` renormalization
-    // and the `meta.formula` label. Ruby `report_coverage_available?`
-    // is the union of per-section availability — a Ruby-only coverage
-    // run gets the 5-factor formula even though JS rows carry null
-    // coverage.
-    let has_coverage = output::report_coverage_available(coverage_available, false);
-    // Ruby `analysis.ruby.weights || analysis.javascript.weights` —
-    // pick the Ruby section's effective weights when a Ruby analysis
-    // ran (ruby_rows non-empty), otherwise fall back to the JS
-    // section's. A JS-only repository must report the JS-section
-    // weights (nonzero complexity) rather than the Ruby-section
-    // weights (all zero). Caught as Ohm's P2 on PR #86.
-    let ruby_section_present = ruby_total_analyzed > 0;
-    let (has_complexity, has_churn, has_coupling) = if ruby_section_present {
-        (has_ruby_complexity, has_ruby_churn, has_ruby_coupling)
-    } else {
-        // JS section's signal state: complexity derived from the
-        // non-empty js_complexity map; churn + coupling never
-        // populated for JS in this slice.
-        (has_js_complexity, false, false)
-    };
-    let _ = (has_complexity, has_churn);
-    let weights = if use_custom_weights {
-        sf_score::effective_weights_from(&effective_raw, has_coupling, has_coverage)
-    } else {
-        sf_score::effective_weights(true, true, has_coupling, has_coverage)
-    };
-    // Formula label gates `+ coupling` on BOTH the signal being
-    // present AND the effective coupling weight being positive —
-    // Ruby `json_formula` reads `normalized_weights[:coupling] > 0`.
-    // A `--coupling-weight 0` run with coupling data still labels
-    // as `4-factor` because coupling contributes zero. Caught as
-    // Ohm's P2 on PR #90.
-    let coupling_contributes = weights.coupling.map(|c| c > 0.0).unwrap_or(false);
-    let formula = output::formula_label(has_coverage, coupling_contributes);
     // Ruby `meta.filtered` is set ONLY when `filter_set` is
     // populated — i.e. `--diff-base` or `--only`. `--top` is a
     // truncation knob, not a filter. Caught as Ohm's P2 on PR #86.
@@ -762,57 +324,30 @@ fn main() -> Result<()> {
     // on PR #87 round 2.
     let filter_note = build_filter_note(cli.diff_base.as_deref(), only_paths_raw.as_deref());
     let filtered = cli.diff_base.is_some() || only_paths_raw.is_some();
-    let repo_display = path.display().to_string();
+    let repo_display = expand_path(&path).display().to_string();
     let only_slice: Option<&[String]> = only_paths_raw.as_deref();
 
-    // `--min-files` advisory: Ruby `score_group` adds `small_repo`
-    // when ANY non-empty scored group is below the threshold —
-    // percentile reliability is per-section, not per-run, because
-    // Ruby + JS score in separate populations. A 12 Ruby + 12 JS
-    // repo with --min-files 20 trips the warning even though the
-    // combined count is 24. Caught as Ohm's P2 on PR #88 — prior
-    // revision used the combined count. Emit at most one warning
-    // (dedup is implicit — Warnings.normalize does it in Ruby; our
-    // Vec<WarningPayload> normalizes by uniq-by-code at JSON emit).
-    let small_sections: Vec<(&str, usize)> = [
-        ("ruby", ruby_total_analyzed),
-        ("javascript", js_total_analyzed),
-    ]
-    .into_iter()
-    .filter(|(_, n)| *n > 0 && *n < cli.min_files)
-    .collect();
-    if !small_sections.is_empty() {
-        for (lang, n) in &small_sections {
-            eprintln!(
-                "Warning: only {n} {lang} files found. Percentile ranks are unreliable at this scale. Results are advisory only."
-            );
-        }
-        warnings.push(WarningPayload {
-            code: "small_repo".into(),
-            message: "repo has fewer files than --min-files; results may be noisy".into(),
-        });
-    }
     output::emit(
         cli.output,
         Sections {
-            ruby: &ruby_rows,
-            js: &js_rows,
+            ruby: &scan.ruby.rows,
+            js: &scan.js.rows,
             repo: &repo_display,
             churn_days: cli.churn_days,
             analyzed_at: &analyzed_at,
             analyzed_date: &analyzed_date,
             warnings: &warnings,
-            file_count: ruby_total_analyzed + js_total_analyzed,
-            files_skipped: ruby_skipped + js_skipped,
-            default_excluded_count,
+            file_count,
+            files_skipped: scan.ruby.skipped + scan.js.skipped,
+            default_excluded_count: collect_result.default_excluded,
             formula,
             weights: &weights,
             filter_note: filter_note.as_deref(),
             diff_base: cli.diff_base.as_deref(),
             only_paths: only_slice,
             filtered,
-            ruby_coverage_available: coverage_available,
-            js_coverage_available: false,
+            ruby_coverage_available: scan.ruby.coverage_available,
+            js_coverage_available: scan.js.coverage_available,
         },
     );
 
@@ -834,13 +369,20 @@ fn build_filter_note(diff_base: Option<&str>, only_paths: Option<&[String]>) -> 
     None
 }
 
-/// Walk the sorted rows and assign 1-based ranks. Must be called
-/// AFTER the primary sort and BEFORE any filters so filtered
-/// output preserves the Ruby-contract rank values.
-fn assign_ranks(rows: &mut [ScoredFile]) {
-    for (i, r) in rows.iter_mut().enumerate() {
-        r.rank = i + 1;
+/// `path` made absolute, with `.` and `..` resolved but symlinks kept.
+fn expand_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in std::path::absolute(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .components()
+    {
+        if part == std::path::Component::ParentDir {
+            out.pop();
+        } else {
+            out.push(part);
+        }
     }
+    out
 }
 
 /// Minimal RFC3339-shaped UTC timestamp for `meta.analyzed_at`.
@@ -1274,7 +816,7 @@ fn build_js_signals(
         complexity.insert(path.to_path_buf(), *cx);
         let refs = sf_js::extract_refs(path, source);
         for r in refs {
-            if let Some(resolved) = resolve_js_module(&graph, &r.target) {
+            if let Some(resolved) = resolve_js_module(&graph, root, path, &r) {
                 // Path-exact edge — bypasses sf-core's Zeitwerk
                 // basename resolver so `a/index.js` and `b/index.js`
                 // stay distinct. Fixes Ohm's P1 on PR #81.
@@ -1288,43 +830,56 @@ fn build_js_signals(
 
 const JS_EXTS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs"];
 
-/// Resolves a target produced by `sf_js::extract_refs` against the
-/// files registered in `graph`. Order (Ohm's P1 on PRs #81):
-///   1. If the target already carries ANY extension (JS or not),
-///      accept ONLY a registered file at that exact path. Never
-///      rewrite the suffix — `./foo.js` with only `foo.ts` registered
-///      produces no edge, and `./foo.json` cannot be pulled into
-///      `foo.ts`.
-///   2. Extensionless target: try each JS extension suffix.
-///   3. Still no match on an extensionless target: try
-///      `<target>/index.<ext>` for each extension.
-fn resolve_js_module(graph: &DependencyGraph, target: &Path) -> Option<PathBuf> {
-    let has_any_ext = target.extension().is_some();
+/// The scanned file a relative import points to, tried in Node's order: the
+/// exact path, the path with an extension added, then the folder's
+/// `package.json` entry point or index file. In TypeScript, `./x.js` can
+/// also mean `x.ts`, since imports there name the compiled file.
+fn resolve_js_module(
+    graph: &DependencyGraph,
+    root: &Path,
+    from: &Path,
+    reference: &sf_js::JsRef,
+) -> Option<PathBuf> {
+    let file = |path: &Path| {
+        if graph.contains(path) {
+            return Some(path.to_path_buf());
+        }
+        JS_EXTS.iter().find_map(|ext| {
+            // Not `with_extension`, which would turn `user.service` into
+            // `user.ts`.
+            let mut name = path.as_os_str().to_owned();
+            name.push(format!(".{ext}"));
+            Some(PathBuf::from(name)).filter(|p| graph.contains(p))
+        })
+    };
+    let target = &reference.target;
+    let extension = |path: &Path| path.extension().and_then(|e| e.to_str()).map(str::to_owned);
 
-    if has_any_ext {
-        // Explicit extension — any extension — is respected exactly.
-        // No suffix substitution, no index fallback.
-        if graph.files().any(|f| f == target) {
-            return Some(target.to_path_buf());
+    if !reference.folder {
+        if let Some(found) = file(target) {
+            return Some(found);
         }
-        return None;
+        let sources: &[&str] = match (extension(from).as_deref(), extension(target).as_deref()) {
+            (Some("ts" | "tsx"), Some("js")) => &["ts", "tsx"],
+            (Some("ts" | "tsx"), Some("jsx")) => &["tsx"],
+            _ => &[],
+        };
+        if let Some(found) = sources
+            .iter()
+            .map(|ext| target.with_extension(ext))
+            .find(|p| graph.contains(p))
+        {
+            return Some(found);
+        }
     }
 
-    // Extensionless target: try each JS extension.
-    for ext in JS_EXTS {
-        let candidate = target.with_extension(ext);
-        if graph.files().any(|f| f == candidate.as_path()) {
-            return Some(candidate);
-        }
-    }
-    // Directory-style: `<target>/index.<ext>`.
-    for ext in JS_EXTS {
-        let candidate = target.join(format!("index.{ext}"));
-        if graph.files().any(|f| f == candidate.as_path()) {
-            return Some(candidate);
-        }
-    }
-    None
+    let main = std::fs::read(root.join(target).join("package.json"))
+        .ok()
+        .and_then(|json| serde_json::from_slice::<serde_json::Value>(&json).ok())
+        .and_then(|package| Some(package.get("main")?.as_str()?.to_owned()))
+        .map(|main| target.join(main.trim_start_matches("./")));
+    main.and_then(|main| file(&main).or_else(|| file(&main.join("index"))))
+        .or_else(|| file(&target.join("index")))
 }
 
 /// Ruby `FileCollector::DEFAULT_EXCLUDES` verbatim — glob patterns
@@ -1572,50 +1127,6 @@ fn analyze_ruby_source(source: &str, rails_inference: bool) -> Analysis {
         return Analysis::Excluded;
     }
     Analysis::Included(sf_ruby::extract(source, rails_inference), report.complexity)
-}
-
-/// Load a coverage report when `--coverage <path>` is supplied.
-/// Errors are non-fatal — they print to stderr and the run proceeds
-/// with an empty coverage map (coverage + interaction drop out of
-/// the composite). Missing files reported by sf-coverage are logged
-/// as a single informational line, matching Ruby CLI behaviour.
-fn load_coverage(
-    path: Option<&Path>,
-    root: &Path,
-    files: &[&Path],
-) -> Option<HashMap<PathBuf, f64>> {
-    // `None` → user didn't pass --coverage; coverage + interaction
-    // stay out of the composite. `Some(_)` activates both signals
-    // even if the loaded map is empty (Ruby
-    // `coverage_available? = !@coverage.nil?`). On load failure we
-    // also return `None` so the run degrades cleanly instead of
-    // activating an all-risk-1.0 column that would mislead.
-    let path = path?;
-    match sf_coverage::load(path, root, files) {
-        Ok(report) => {
-            if !report.missing_files.is_empty() {
-                eprintln!(
-                    "stud-finder: {} files in the dependency graph had no coverage entry",
-                    report.missing_files.len()
-                );
-            }
-            for warning in &report.warnings {
-                match warning {
-                    sf_coverage::CoverageWarning::UnmatchedReportedPath(p) => eprintln!(
-                        "stud-finder: coverage report path `{p}` did not match any Ruby file"
-                    ),
-                }
-            }
-            Some(report.coverage_pct)
-        }
-        Err(err) => {
-            eprintln!(
-                "stud-finder: failed to load coverage report `{}`: {err}",
-                path.display()
-            );
-            None
-        }
-    }
 }
 
 /// Non-blank line count per file. Matches Ruby

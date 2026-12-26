@@ -16,24 +16,32 @@
 //!   dynamic `import('…')`, `require('…')`, `export * from '…'`,
 //!   `export { x } from '…'`. Found anywhere — inside function bodies,
 //!   class methods, object literals, conditionals, call arguments,
-//!   member chains (`require('…').foo`), etc.
+//!   member chains (`require('…').foo`), etc. In TypeScript, imports
+//!   used only as types don't count: they are gone from the compiled
+//!   code, which is what `dependency-cruiser` looks at.
 //! - `max_complexity(source, path)` → max cyclomatic complexity across
 //!   EVERY function body in the file: top-level, exported, class
 //!   methods, object/array methods, arrow callbacks. Each function
 //!   starts at 1 and gains +1 per decision; nested functions do NOT
 //!   inflate their enclosing function's count (they're their own
-//!   entries in the max). Decisions: if, ternary, `||`/`&&`/`??`,
-//!   case clauses (default doesn't count), for / for-in / for-of,
-//!   while / do-while, catch.
+//!   entries in the max). As in ESLint's `complexity` rule, class field
+//!   initializers and static blocks count as functions, and decisions
+//!   are: if, ternary, `||`/`&&`/`??` and their assignment forms, `?.`,
+//!   default values, case clauses (default doesn't count), for /
+//!   for-in / for-of, while / do-while, catch.
 
 use oxc_allocator::Allocator;
 use oxc_ast::Visit;
 use oxc_ast::ast::{
-    CatchClause, ConditionalExpression, DoWhileStatement, ForInStatement, ForOfStatement,
-    ForStatement, IfStatement, LogicalExpression, SwitchCase, WhileStatement,
+    AssignmentExpression, AssignmentPattern, AssignmentTargetPropertyIdentifier,
+    AssignmentTargetWithDefault, CallExpression, CatchClause, ComputedMemberExpression,
+    ConditionalExpression, DoWhileStatement, ForInStatement, ForOfStatement, ForStatement,
+    IfStatement, LogicalExpression, PrivateFieldExpression, PropertyDefinition, StaticBlock,
+    StaticMemberExpression, SwitchCase, WhileStatement,
 };
 use oxc_ast::visit::walk;
-use oxc_parser::Parser;
+use oxc_parser::{ParseOptions, Parser};
+use oxc_semantic::{SemanticBuilder, SymbolTable};
 use oxc_span::SourceType;
 use oxc_syntax::operator::LogicalOperator;
 use std::path::{Component, Path, PathBuf};
@@ -43,6 +51,8 @@ use std::path::{Component, Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JsRef {
     pub target: PathBuf,
+    /// The specifier can only mean a folder, as in `./` or `..`.
+    pub folder: bool,
 }
 
 /// Complexity report mirrors sf-ruby's shape.
@@ -60,12 +70,16 @@ pub fn extract_refs(path: &Path, source: &str) -> Vec<JsRef> {
     let Some(source_type) = source_type_for(path) else {
         return Vec::new();
     };
-    let parsed = Parser::new(&allocator, source, source_type).parse();
+    let parsed = parser(&allocator, source, source_type).parse();
     if parsed.panicked {
         return Vec::new();
     }
+    let semantic = source_type
+        .is_typescript()
+        .then(|| SemanticBuilder::new().build(&parsed.program).semantic);
     let mut collector = ImportCollector {
         specifiers: Vec::new(),
+        symbols: semantic.as_ref().map(|s| s.symbols()),
     };
     collector.visit_program(&parsed.program);
 
@@ -79,6 +93,11 @@ pub fn extract_refs(path: &Path, source: &str) -> Vec<JsRef> {
         .filter(|s| is_relative_specifier(s))
         .map(|s| JsRef {
             target: resolve_relative(&base_dir, &s),
+            folder: s.ends_with('/')
+                || s.ends_with("/..")
+                || s.ends_with("/.")
+                || s == "."
+                || s == "..",
         })
         .collect()
 }
@@ -93,7 +112,7 @@ pub fn max_complexity(source: &str, path: Option<&Path>) -> ComplexityReport {
     let source_type = path
         .and_then(source_type_for)
         .unwrap_or_else(SourceType::tsx);
-    let parsed = Parser::new(&allocator, source, source_type).parse();
+    let parsed = parser(&allocator, source, source_type).parse();
     let parsed_cleanly = parsed.errors.is_empty();
     if parsed.panicked {
         return ComplexityReport {
@@ -110,6 +129,14 @@ pub fn max_complexity(source: &str, path: Option<&Path>) -> ComplexityReport {
         complexity: visitor.max,
         parsed_cleanly,
     }
+}
+
+fn parser<'a>(allocator: &'a Allocator, source: &'a str, source_type: SourceType) -> Parser<'a> {
+    // Node wraps scripts in a function, so they may `return` at the top.
+    Parser::new(allocator, source, source_type).with_options(ParseOptions {
+        allow_return_outside_function: true,
+        ..ParseOptions::default()
+    })
 }
 
 fn source_type_for(path: &Path) -> Option<SourceType> {
@@ -149,25 +176,47 @@ fn resolve_relative(base_dir: &Path, specifier: &str) -> PathBuf {
 
 // --- import collection ---
 
-struct ImportCollector {
+struct ImportCollector<'s> {
     specifiers: Vec<String>,
+    /// Set for TypeScript only.
+    symbols: Option<&'s SymbolTable>,
 }
 
-impl<'a> Visit<'a> for ImportCollector {
+impl ImportCollector<'_> {
+    /// Whether TypeScript drops this import when compiling. It keeps
+    /// `import './x'` and any import with a name used as a value.
+    fn is_erased(&self, it: &oxc_ast::ast::ImportDeclaration<'_>) -> bool {
+        let (Some(symbols), Some(names)) = (self.symbols, &it.specifiers) else {
+            return false;
+        };
+        it.import_kind.is_type()
+            || names.iter().all(|name| {
+                !symbols
+                    .get_resolved_references(name.local().symbol_id())
+                    .any(|reference| reference.is_value() && !reference.flags().is_value_as_type())
+            })
+    }
+}
+
+impl<'a> Visit<'a> for ImportCollector<'_> {
     fn visit_import_declaration(&mut self, it: &oxc_ast::ast::ImportDeclaration<'a>) {
-        self.specifiers.push(it.source.value.to_string());
+        if !self.is_erased(it) {
+            self.specifiers.push(it.source.value.to_string());
+        }
         walk::walk_import_declaration(self, it);
     }
 
     fn visit_export_named_declaration(&mut self, it: &oxc_ast::ast::ExportNamedDeclaration<'a>) {
-        if let Some(src) = &it.source {
+        if let Some(src) = it.source.as_ref().filter(|_| !it.export_kind.is_type()) {
             self.specifiers.push(src.value.to_string());
         }
         walk::walk_export_named_declaration(self, it);
     }
 
     fn visit_export_all_declaration(&mut self, it: &oxc_ast::ast::ExportAllDeclaration<'a>) {
-        self.specifiers.push(it.source.value.to_string());
+        if !it.export_kind.is_type() {
+            self.specifiers.push(it.source.value.to_string());
+        }
         walk::walk_export_all_declaration(self, it);
     }
 
@@ -290,6 +339,77 @@ impl<'a> Visit<'a> for ComplexityVisitor {
     fn visit_do_while_statement(&mut self, it: &DoWhileStatement<'a>) {
         self.bump();
         walk::walk_do_while_statement(self, it);
+    }
+
+    fn visit_property_definition(&mut self, it: &PropertyDefinition<'a>) {
+        self.visit_decorators(&it.decorators);
+        self.visit_property_key(&it.key);
+        if let Some(value) = &it.value {
+            self.enter_function();
+            self.visit_expression(value);
+            self.leave_function();
+        }
+    }
+
+    fn visit_static_block(&mut self, it: &StaticBlock<'a>) {
+        self.enter_function();
+        walk::walk_static_block(self, it);
+        self.leave_function();
+    }
+
+    fn visit_assignment_expression(&mut self, it: &AssignmentExpression<'a>) {
+        if it.operator.is_logical() {
+            self.bump();
+        }
+        walk::walk_assignment_expression(self, it);
+    }
+
+    fn visit_assignment_pattern(&mut self, it: &AssignmentPattern<'a>) {
+        self.bump();
+        walk::walk_assignment_pattern(self, it);
+    }
+
+    fn visit_assignment_target_with_default(&mut self, it: &AssignmentTargetWithDefault<'a>) {
+        self.bump();
+        walk::walk_assignment_target_with_default(self, it);
+    }
+
+    fn visit_assignment_target_property_identifier(
+        &mut self,
+        it: &AssignmentTargetPropertyIdentifier<'a>,
+    ) {
+        if it.init.is_some() {
+            self.bump();
+        }
+        walk::walk_assignment_target_property_identifier(self, it);
+    }
+
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        if it.optional {
+            self.bump();
+        }
+        walk::walk_call_expression(self, it);
+    }
+
+    fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
+        if it.optional {
+            self.bump();
+        }
+        walk::walk_static_member_expression(self, it);
+    }
+
+    fn visit_computed_member_expression(&mut self, it: &ComputedMemberExpression<'a>) {
+        if it.optional {
+            self.bump();
+        }
+        walk::walk_computed_member_expression(self, it);
+    }
+
+    fn visit_private_field_expression(&mut self, it: &PrivateFieldExpression<'a>) {
+        if it.optional {
+            self.bump();
+        }
+        walk::walk_private_field_expression(self, it);
     }
 
     fn visit_catch_clause(&mut self, it: &CatchClause<'a>) {

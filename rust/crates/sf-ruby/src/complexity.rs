@@ -14,6 +14,7 @@
 //! A file's complexity is its most complex `def` or `define_method`. A
 //! nested `def` is scored on its own and also counts toward the outer one.
 
+use crate::references::has_implicit_parameters;
 use ruby_prism::*;
 use std::collections::HashSet;
 
@@ -176,12 +177,11 @@ impl<'pr> Visit<'pr> for DecisionCounter {
             self.count_safe_call(node.receiver());
         }
         if let Some(block) = node.block() {
-            // RuboCop doesn't count blocks that use `_1`.
-            let numbered = block
+            // RuboCop doesn't count blocks that use `_1` or `it`.
+            let implicit = block
                 .as_block_node()
-                .and_then(|b| b.parameters())
-                .is_some_and(|p| p.as_numbered_parameters_node().is_some());
-            if !numbered && is_iterating(node.name().as_slice()) {
+                .is_some_and(|b| has_implicit_parameters(&b));
+            if !implicit && is_iterating(node.name().as_slice()) {
                 self.decisions += 1;
             }
         }
@@ -497,6 +497,7 @@ mod tests {
             ("x = y; x&.a; x&.b; x = z; x&.c", 3),
             ("xs.map { |x| x }; xs.map(&:to_s); foo { 1 }; foo(&blk)", 3),
             ("xs.map { _1 }", 1),
+            ("xs.map { it }", 1),
             ("case a; in Integer if b then 1; in String then 2; end", 3),
         ] {
             assert_eq!(c(&format!("def m\n{body}\nend")), expected, "{body}");

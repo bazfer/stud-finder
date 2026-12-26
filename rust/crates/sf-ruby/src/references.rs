@@ -289,14 +289,17 @@ fn option<'pr>(call: &CallNode<'pr>, name: &str) -> Option<Node<'pr>> {
     })
 }
 
-/// The parser gem gives blocks using `_1` their own node type, which the
-/// Ruby implementation doesn't treat as a block.
+/// The parser gem gives blocks using `_1` or `it` their own node types,
+/// which the Ruby implementation doesn't treat as blocks.
 fn plain_block<'pr>(block: Option<Node<'pr>>) -> Option<BlockNode<'pr>> {
     let block = block?.as_block_node()?;
-    let numbered = block
-        .parameters()
-        .is_some_and(|p| p.as_numbered_parameters_node().is_some());
-    (!numbered).then_some(block)
+    (!has_implicit_parameters(&block)).then_some(block)
+}
+
+pub fn has_implicit_parameters(block: &BlockNode<'_>) -> bool {
+    block.parameters().is_some_and(|p| {
+        p.as_numbered_parameters_node().is_some() || p.as_it_parameters_node().is_some()
+    })
 }
 
 impl<'pr> Visit<'pr> for Visitor {
