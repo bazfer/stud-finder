@@ -9,11 +9,12 @@ fn p(s: &str) -> PathBuf {
 #[test]
 fn static_import_is_resolved_against_importer() {
     let src = "import { x } from './util';\n";
-    let refs = extract_refs(&p("src/app/index.ts"), src);
+    let refs = extract_refs(&p("src/app/index.js"), src);
     assert_eq!(
         refs,
         vec![JsRef {
             target: p("src/app/util"),
+            folder: false,
         }]
     );
 }
@@ -21,11 +22,12 @@ fn static_import_is_resolved_against_importer() {
 #[test]
 fn relative_parent_specifier_traverses_up() {
     let src = "import { x } from '../util/x';\n";
-    let refs = extract_refs(&p("src/app/index.ts"), src);
+    let refs = extract_refs(&p("src/app/index.js"), src);
     assert_eq!(
         refs,
         vec![JsRef {
             target: p("src/util/x"),
+            folder: false,
         }]
     );
 }
@@ -38,6 +40,7 @@ fn dynamic_import_is_recognised() {
         refs,
         vec![JsRef {
             target: p("src/app/lazy"),
+            folder: false,
         }]
     );
 }
@@ -50,6 +53,7 @@ fn require_call_is_recognised() {
         refs,
         vec![JsRef {
             target: p("lib/cjs/mod"),
+            folder: false,
         }]
     );
 }
@@ -62,6 +66,7 @@ fn re_export_from_is_recognised() {
         refs,
         vec![JsRef {
             target: p("src/app/util"),
+            folder: false,
         }]
     );
 }
@@ -74,6 +79,7 @@ fn export_star_from_is_recognised() {
         refs,
         vec![JsRef {
             target: p("src/app/util"),
+            folder: false,
         }]
     );
 }
@@ -85,11 +91,12 @@ fn bare_package_specifiers_are_dropped() {
         import { Button } from '@mui/material';
         import local from './local';
     "#;
-    let refs = extract_refs(&p("src/app/index.tsx"), src);
+    let refs = extract_refs(&p("src/app/index.jsx"), src);
     assert_eq!(
         refs,
         vec![JsRef {
             target: p("src/app/local"),
+            folder: false,
         }],
         "only the relative import should survive"
     );
@@ -457,4 +464,81 @@ fn plain_ts_angle_bracket_cast_parses_cleanly() {
         "plain TS angle-bracket cast must parse as .ts source: {r:?}"
     );
     assert_eq!(r.complexity, 2, "if adds 1 → complexity 2");
+}
+
+#[test]
+fn type_only_imports_are_not_dependencies_in_typescript() {
+    let src = r#"
+        import type { A } from './erased_a';
+        import { B } from './erased_b';
+        import { c, type C } from './kept_c';
+        import D from './kept_d';
+        import './kept_e';
+        import { f } from './erased_f';
+        export type { G } from './erased_g';
+        export { H } from './kept_h';
+        export { type I, type J } from './erased_i';
+        export { type K, l } from './kept_l';
+        const x: B = c(<D />);
+        type F = typeof f;
+    "#;
+    let targets: Vec<PathBuf> = extract_refs(&p("app.tsx"), src)
+        .into_iter()
+        .map(|r| r.target)
+        .collect();
+    assert_eq!(
+        targets,
+        ["kept_c", "kept_d", "kept_e", "kept_h", "kept_l"].map(PathBuf::from)
+    );
+}
+
+#[test]
+fn unused_imports_count_in_javascript() {
+    assert_eq!(extract_refs(&p("a.js"), "import x from './b';").len(), 1);
+}
+
+#[test]
+fn eslint_decisions() {
+    for (body, expected) in [
+        ("a?.b?.(c)?.[d]", 4),
+        ("a ||= b; c ??= d; e += f", 3),
+        ("const { a = 1, b } = c; ({ d = 2 } = e); [f = 3] = g", 4),
+    ] {
+        let src = format!("function m() {{ {body} }}");
+        assert_eq!(max_complexity(&src, None).complexity, expected, "{body}");
+    }
+    assert_eq!(max_complexity("function m(a = 1) {}", None).complexity, 2);
+    assert_eq!(
+        max_complexity("class A { x = b ? 1 : 2 }", None).complexity,
+        2
+    );
+    assert_eq!(
+        max_complexity("class A { static { if (b) c() } }", None).complexity,
+        2
+    );
+}
+
+#[test]
+fn folder_specifiers_are_marked() {
+    for (specifier, target, folder) in [
+        ("./", "a/b", true),
+        ("..", "a", true),
+        ("../c/", "a/c", true),
+        ("../c", "a/c", false),
+    ] {
+        let refs = extract_refs(&p("a/b/x.js"), &format!("require('{specifier}')"));
+        assert_eq!(
+            refs,
+            [JsRef {
+                target: p(target),
+                folder
+            }],
+            "{specifier}"
+        );
+    }
+}
+
+#[test]
+fn scripts_may_return_at_the_top_level() {
+    assert!(max_complexity("if (a) return; b()", Some(&p("bin/x.js"))).parsed_cleanly);
 }

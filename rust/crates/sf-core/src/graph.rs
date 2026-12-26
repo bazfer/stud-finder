@@ -62,6 +62,10 @@ impl DependencyGraph {
         edges.get(path).map_or(0, HashSet::len)
     }
 
+    pub fn contains(&self, path: &Path) -> bool {
+        self.files.contains(path)
+    }
+
     pub fn files(&self) -> impl Iterator<Item = &Path> {
         self.files.iter().map(PathBuf::as_path)
     }

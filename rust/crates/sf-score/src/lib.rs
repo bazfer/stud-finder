@@ -1030,6 +1030,48 @@ fn percentile_rank_usize(values: &[usize]) -> Vec<f64> {
     percentile_rank_f64(&as_f64)
 }
 
+/// Signals that can't tell the files of a section apart because every file
+/// has the same non-zero value. Their percentiles are all 0, so they add
+/// nothing to any score.
+pub fn insufficient_dispersion(
+    rows: &[ScoredFile],
+    has_coverage: bool,
+    has_coupling: bool,
+) -> Vec<&'static str> {
+    let flat = |raw: &dyn Fn(&ScoredFile) -> f64, pct: &dyn Fn(&ScoredFile) -> f64| {
+        rows.iter().all(|r| pct(r) == 0.0) && rows.iter().any(|r| raw(r) != 0.0)
+    };
+    let interaction: Vec<f64> = rows.iter().map(|r| r.fan_in_pct * r.coverage_pct).collect();
+    let flat_interaction = percentile_rank_f64(&interaction).iter().all(|&p| p == 0.0)
+        && interaction.iter().any(|&v| v != 0.0);
+    [
+        ("fan_in", flat(&|r| r.fan_in as f64, &|r| r.fan_in_pct)),
+        ("fan_out", flat(&|r| r.fan_out as f64, &|r| r.fan_out_pct)),
+        (
+            "complexity",
+            flat(&|r| r.complexity as f64, &|r| r.complexity_pct),
+        ),
+        (
+            "churn",
+            flat(&|r| (r.churn_commits + r.churn_lines) as f64, &|r| {
+                r.churn_pct
+            }),
+        ),
+        (
+            "coverage",
+            has_coverage && flat(&|r| 1.0 - r.coverage, &|r| r.coverage_pct),
+        ),
+        ("interaction", has_coverage && flat_interaction),
+        (
+            "coupling",
+            has_coupling && flat(&|r| r.max_coupling, &|r| r.coupling_pct),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(signal, is_flat)| is_flat.then_some(signal))
+    .collect()
+}
+
 fn percentile_rank_f64(values: &[f64]) -> Vec<f64> {
     let n = values.len();
     if n <= 1 {
