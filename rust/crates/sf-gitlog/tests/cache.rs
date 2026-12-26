@@ -102,19 +102,41 @@ fn stored_commits_are_not_read_again() {
     let repo = Repo::new();
     repo.commit("a.rb", "1\n");
     cached(repo.path(), LINES);
+    repo.commit("b.rb", "2\n");
 
-    let [file] = &repo.cache_files()[..] else {
-        panic!("expected one cache file")
+    // Without the content of a.rb, git can't work out the first commit.
+    let blob = repo.git(&["rev-parse", "HEAD:a.rb"]);
+    let (folder, name) = blob.trim().split_at(2);
+    std::fs::remove_file(repo.path().join(".git/objects").join(folder).join(name)).unwrap();
+    let query = Query {
+        commits: &[],
+        changes: LINES,
+        use_cache: false,
     };
-    let content = std::fs::read_to_string(file).unwrap();
-    assert!(content.contains("a.rb"), "{content}");
-    std::fs::write(file, content.replace("a.rb", "stored.rb")).unwrap();
+    assert!(read(repo.path(), &query).is_err());
 
-    repo.commit("b.rb", "1\n");
     let result = read_text(repo.path(), LINES, true);
     assert_eq!(result.len(), 2);
     assert!(result[0].ends_with("b.rb"), "{result:?}");
-    assert!(result[1].ends_with("stored.rb"), "{result:?}");
+    assert!(result[1].ends_with("a.rb"), "{result:?}");
+}
+
+#[test]
+fn replaced_commits_are_read_again() {
+    let repo = Repo::new();
+    repo.commit("a.rb", "1\n");
+    repo.commit("b.rb", "1\n");
+    let original = cached(repo.path(), LINES);
+
+    // Same commit hash, other changes.
+    repo.commit("b.rb", "1\n2\n3\n");
+    repo.git(&["replace", "HEAD~1", "HEAD"]);
+    repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    let replaced = cached(repo.path(), LINES);
+    assert_ne!(replaced, original);
+
+    repo.git(&["config", "core.useReplaceRefs", "false"]);
+    assert_eq!(cached(repo.path(), LINES), original);
 }
 
 #[test]
@@ -195,7 +217,11 @@ fn damaged_or_unwritable_caches_are_harmless() {
     cached(repo.path(), LINES);
     let file = &repo.cache_files()[0];
     let content = std::fs::read(file).unwrap();
-    for damaged in [&b""[..], b"nonsense", &content[..content.len() - 6]] {
+    let mut other_path = content.clone();
+    let at = content.windows(4).position(|w| w == b"a.rb").unwrap();
+    other_path[at] = b'z';
+    let cut = &content[..content.len() - 6];
+    for damaged in [&b""[..], b"nonsense", cut, &other_path] {
         std::fs::write(file, damaged).unwrap();
         cached(repo.path(), LINES);
         assert_eq!(std::fs::read(file).unwrap(), content, "not rewritten");

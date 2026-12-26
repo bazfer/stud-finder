@@ -19,12 +19,19 @@ const MAX_PROCESSES: usize = 8;
 /// Below this, another git process costs more than it saves.
 const MIN_COMMITS_PER_PROCESS: usize = 50;
 
+/// With these set, what git prints depends on files or refs the cache key
+/// doesn't cover.
+const VARIABLES_WITHOUT_CACHE: &[&str] = &[
+    "GIT_ATTR_SOURCE",
+    "GIT_GRAFT_FILE",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+];
+
 /// Starts each commit, in git's output and in the cache. Git quotes control
 /// characters in paths, so it can't appear anywhere else.
 const RECORD: u8 = 0x1e;
 const CACHE_HEADER: &str = "stud-finder history 1";
-/// Last record of a complete cache file.
-const CACHE_END: &[u8] = b"end";
 
 #[derive(Debug)]
 pub enum Error {
@@ -174,12 +181,14 @@ fn show(repo: &Path, options: &[&str], hashes: &str) -> Result<Vec<u8>, Error> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    // Git reads the whole list before printing. If it stops early, its exit
-    // status says more than the broken pipe does.
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(hashes.as_bytes());
-    }
-    stdout_of(child.wait_with_output()?)
+    // Git reads the whole list before printing, so this can't deadlock. If
+    // git stops early, its own message says more than the broken pipe does.
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let written = stdin.write_all(hashes.as_bytes());
+    drop(stdin);
+    let output = stdout_of(child.wait_with_output()?)?;
+    written?;
+    Ok(output)
 }
 
 fn records(output: &[u8]) -> impl Iterator<Item = (String, Vec<u8>)> + '_ {
@@ -232,22 +241,22 @@ impl Cache {
 
     fn try_load(&self) -> Option<HashMap<String, Vec<u8>>> {
         let content = std::fs::read(&self.path).ok()?;
-        let records_part = content.strip_prefix(self.start().as_slice())?;
-        let complete = [&[RECORD], CACHE_END, b"\n"].concat();
-        Some(records(records_part.strip_suffix(complete.as_slice())?).collect())
+        let content = content.strip_prefix(self.start().as_slice())?;
+        let (expected, stored) = content.split_first_chunk()?;
+        (*expected == checksum(stored)).then(|| records(stored).collect())
     }
 
     fn save(&self, changes: &HashMap<String, Vec<u8>>) -> std::io::Result<()> {
-        let mut content = self.start();
+        let mut stored = Vec::new();
         for (hash, changes) in changes {
-            content.push(RECORD);
-            content.extend(hash.as_bytes());
-            content.push(b'\n');
-            content.extend(changes);
+            stored.push(RECORD);
+            stored.extend(hash.as_bytes());
+            stored.push(b'\n');
+            stored.extend(changes);
         }
-        content.push(RECORD);
-        content.extend(CACHE_END);
-        content.push(b'\n');
+        let mut content = self.start();
+        content.extend(checksum(&stored));
+        content.extend(stored);
 
         if let Some(folder) = self.path.parent() {
             std::fs::create_dir_all(folder)?;
@@ -271,7 +280,20 @@ impl Cache {
     }
 }
 
+/// Catches damaged files. A Rust release that hashes differently only means
+/// reading the history again.
+fn checksum(content: &[u8]) -> [u8; 8] {
+    let mut hasher = DefaultHasher::new();
+    hasher.write(content);
+    hasher.finish().to_be_bytes()
+}
+
+/// `None` when a cache can't be trusted to match what git would print.
 fn cache_key(repo: &Path, git_dir: &Path, query: &Query, prefix: &str) -> Option<Vec<u8>> {
+    let is_set = |name: &&str| std::env::var_os(name).is_some();
+    if VARIABLES_WITHOUT_CACHE.iter().any(is_set) {
+        return None;
+    }
     let mut key = Vec::new();
     let mut add = |part: &[u8]| {
         key.extend(format!("{}:", part.len()).bytes());
@@ -281,8 +303,25 @@ fn cache_key(repo: &Path, git_dir: &Path, query: &Query, prefix: &str) -> Option
     add(prefix.as_bytes());
     add(&git(repo, &["version"]).ok()?);
     // Fails when nothing matches.
-    let settings = r"^(diff|log|core|merge|submodule)\.";
-    add(&git(repo, &["config", "-z", "--get-regexp", settings]).unwrap_or_default());
+    let settings = r"^(attr|diff|log|core|merge|submodule)\.";
+    let settings = git(repo, &["config", "-z", "--get-regexp", settings]).unwrap_or_default();
+    if settings
+        .split(|&b| b == 0)
+        .any(|s| s.starts_with(b"attr.tree\n"))
+    {
+        // Attributes come from a commit instead of the files read below.
+        return None;
+    }
+    add(&settings);
+    // Many of these override settings, and some turn off replaced commits.
+    let mut variables: Vec<_> = std::env::vars_os()
+        .filter(|(name, _)| name.as_encoded_bytes().starts_with(b"GIT_"))
+        .collect();
+    variables.sort();
+    for (name, value) in variables {
+        add(name.as_encoded_bytes());
+        add(value.as_encoded_bytes());
+    }
 
     // These change what a commit's parents are.
     add(&git(repo, &["for-each-ref", "refs/replace"]).ok()?);
