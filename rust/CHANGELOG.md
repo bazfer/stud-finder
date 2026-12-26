@@ -3,6 +3,12 @@
 Changes to the Rust version of stud-finder. The Ruby gem has
 [its own changelog](../CHANGELOG.md).
 
+## Unreleased
+
+- `gate` now reports low evidence for any file whose own score ranks it as
+  trunk or branch. Before, it only looked at scores of 0.75 or more, so it
+  missed most risky files in many repos.
+
 ## 0.8.0
 
 First release of the Rust version, for Linux and macOS.

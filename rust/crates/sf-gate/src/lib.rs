@@ -1,15 +1,15 @@
-//! CI-safety gate over a stud-finder JSON report. Matches Ruby
-//! `StudFinder::Gate` in `lib/stud_finder/gate.rb` verbatim —
-//! three checks, two thresholds, markdown emitter.
+//! CI-safety gate over a stud-finder JSON report. Follows Ruby
+//! `StudFinder::Gate` in `lib/stud_finder/gate.rb`, except in how
+//! `low_evidence_high_score` decides that a score is high.
 //!
 //! # Checks
 //!
 //! - **`trunk_touched`**: any row whose `class` is `"trunk"`. The
 //!   change set includes a load-bearing file; reviewer must look.
-//! - **`low_evidence_high_score`**: any row with `score >=
-//!   HIGH_SCORE_THRESHOLD` (0.75) AND `evidence <=
-//!   LOW_EVIDENCE_THRESHOLD` (0.50, or null). High score, shaky
-//!   metadata — the ranking is suspect.
+//! - **`low_evidence_high_score`**: any row its own score ranks
+//!   as trunk or branch, with evidence that is missing or below
+//!   `LOW_EVIDENCE_THRESHOLD` (0.50). High score, shaky metadata —
+//!   the ranking is suspect.
 //! - **`newness_trunk_adjacent`**: any row with `new_file: true`
 //!   AND `escalation == "trunk_adjacent"`. A new file depending on
 //!   a Trunk warrants extra eyes.
@@ -22,11 +22,6 @@
 //! surfaces as `Error::InvalidJson`.
 
 use serde_json::Value;
-
-/// Score threshold for `low_evidence_high_score` — matches Ruby
-/// `HIGH_SCORE_THRESHOLD = 0.75`. The check fires when
-/// `score >= HIGH_SCORE_THRESHOLD`.
-pub const HIGH_SCORE_THRESHOLD: f64 = 0.75;
 
 /// Evidence threshold for `low_evidence_high_score` — matches Ruby
 /// `LOW_EVIDENCE_THRESHOLD = 0.50`. The check fires when evidence
@@ -146,19 +141,18 @@ pub fn run(raw: &str) -> Result<GateResult, Error> {
     // Validate + parse every row up front so a bad score/evidence
     // type surfaces as InvalidReport rather than silently skipping
     // the row (Ohm's P2 on PR #91 r2). Each cached tuple carries
-    // the parsed score/evidence + row ref for subsequent checks.
+    // the parsed evidence + row ref for subsequent checks.
     struct Parsed<'a> {
         row: &'a Value,
         class: Option<String>,
-        score: Option<f64>,
         evidence: Option<f64>,
     }
     let mut parsed: Vec<Parsed<'_>> = Vec::with_capacity(rows.len());
     for r in &rows {
+        row_score(r)?;
         parsed.push(Parsed {
             row: r,
             class: row_class(r),
-            score: row_score(r)?,
             evidence: row_evidence(r)?,
         });
     }
@@ -171,13 +165,7 @@ pub fn run(raw: &str) -> Result<GateResult, Error> {
 
     let low_evidence_high_score: Vec<Finding> = parsed
         .iter()
-        .filter(|p| {
-            // Ruby `row.fetch('score', 0).to_f` — missing score
-            // defaults to 0, which never satisfies the >= 0.75
-            // check, so an absent score simply never qualifies.
-            let score = p.score.unwrap_or(0.0);
-            score >= HIGH_SCORE_THRESHOLD && is_low_evidence(p.evidence)
-        })
+        .filter(|p| is_high_score(p.class.as_deref(), p.row) && is_low_evidence(p.evidence))
         .map(|p| build_finding(p.row, low_evidence_high_score_reason().as_str()))
         .collect();
 
@@ -202,8 +190,20 @@ pub fn run(raw: &str) -> Result<GateResult, Error> {
 
 fn low_evidence_high_score_reason() -> String {
     format!(
-        "Score is >= {HIGH_SCORE_THRESHOLD} while evidence is nil or < {LOW_EVIDENCE_THRESHOLD}."
+        "Score ranks as trunk or branch while evidence is missing or < {LOW_EVIDENCE_THRESHOLD}."
     )
+}
+
+/// Whether the file's own score puts it in the trunk or branch tier.
+/// Scores only mean something relative to the rest of the repo, so the
+/// class decides, not a fixed score. A class raised by an escalation
+/// doesn't count: every new file is at least a branch.
+fn is_high_score(class: Option<&str>, row: &Value) -> bool {
+    let escalated = row
+        .get("escalation")
+        .and_then(Value::as_str)
+        .is_some_and(|e| !e.is_empty());
+    matches!(class, Some("trunk" | "branch")) && !escalated
 }
 
 fn is_low_evidence(v: Option<f64>) -> bool {
@@ -260,7 +260,7 @@ fn coerce_f64(field: &str, v: Option<&Value>) -> Result<Option<f64>, Error> {
 /// - No numeric prefix at all → 0.0. `"NaN"`/`"Infinity"` have no
 ///   leading digit so they parse to 0.0.
 /// - Overflow keeps the Infinity result (Ruby `"1e999".to_f` is
-///   Infinity, which the >= 0.75 check still satisfies).
+///   Infinity).
 ///
 /// Caught as Ohm's P2 on PR #91 r3: prior hand-rolled walk
 /// panicked on `"_1"` (indexed `bytes[end-1]` at end=0) and
@@ -490,11 +490,43 @@ mod tests {
     }
 
     #[test]
-    fn low_evidence_high_score_uses_both_thresholds() {
-        // b.rb has score 0.8 >= 0.75 AND evidence 0.4 < 0.50.
+    fn low_evidence_high_score_needs_high_class_and_low_evidence() {
+        // b.rb is a branch with evidence 0.4 < 0.50.
         let r = run(SAMPLE).expect("valid");
         assert_eq!(r.low_evidence_high_score.len(), 1);
         assert_eq!(r.low_evidence_high_score[0].path, "b.rb");
+    }
+
+    #[test]
+    fn high_score_comes_from_the_class_not_a_fixed_score() {
+        let json = r#"{"ruby": [
+            {"path": "trunk.rb", "class": "trunk", "score": 0.6, "evidence": 0.2, "escalation": ""},
+            {"path": "branch.rb", "class": "branch", "score": 0.4, "evidence": 0.2},
+            {"path": "leaf.rb", "class": "leaf", "score": 0.8, "evidence": 0.2, "escalation": ""}
+        ], "javascript": []}"#;
+        let r = run(json).expect("valid");
+        let paths: Vec<_> = r
+            .low_evidence_high_score
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect();
+        assert_eq!(paths, ["trunk.rb", "branch.rb"]);
+    }
+
+    #[test]
+    fn escalated_class_is_not_a_high_score() {
+        for (class, escalation) in [
+            ("branch", "recency_floor"),
+            ("branch", "complexity_floor"),
+            ("branch", "fan_in_floor"),
+            ("trunk", "trunk_adjacent"),
+        ] {
+            let json = format!(
+                r#"{{"ruby": [{{"path": "new.rb", "class": "{class}", "score": 0.1, "evidence": 0.2, "escalation": "{escalation}"}}]}}"#
+            );
+            let r = run(&json).expect("valid");
+            assert!(r.low_evidence_high_score.is_empty(), "{escalation}");
+        }
     }
 
     #[test]
@@ -609,17 +641,12 @@ mod tests {
     }
 
     #[test]
-    fn numeric_string_score_triggers_high_score_check() {
+    fn numeric_string_score_is_coerced() {
         // Ohm P2: "0.9" must coerce the same way Ruby `"0.9".to_f`
-        // does. Prior revision (`as_f64()`) treated it as missing
-        // and skipped the finding.
-        let json = r#"{"ruby":[{"path":"a.rb","class":"leaf","score":"0.9","evidence":0.1}],"javascript":[]}"#;
+        // does.
+        let json = r#"{"ruby":[{"path":"a.rb","class":"branch","score":"0.9","evidence":0.1}],"javascript":[]}"#;
         let r = run(json).expect("valid");
-        assert_eq!(
-            r.low_evidence_high_score.len(),
-            1,
-            "numeric-string score must coerce and trigger finding"
-        );
+        assert_eq!(r.low_evidence_high_score[0].score, Some(0.9));
     }
 
     #[test]
@@ -628,7 +655,7 @@ mod tests {
         // above the LOW_EVIDENCE threshold → the row does NOT
         // qualify for low_evidence_high_score even with a high
         // score.
-        let json = r#"{"ruby":[{"path":"a.rb","class":"leaf","score":0.9,"evidence":"0.8"}],"javascript":[]}"#;
+        let json = r#"{"ruby":[{"path":"a.rb","class":"branch","score":0.9,"evidence":"0.8"}],"javascript":[]}"#;
         let r = run(json).expect("valid");
         assert_eq!(
             r.low_evidence_high_score.len(),
@@ -640,16 +667,10 @@ mod tests {
     #[test]
     fn score_overflow_is_infinity_matching_ruby() {
         // Ohm P2 on PR #91 r2: Ruby `"1e999".to_f` returns
-        // Infinity. Infinity >= 0.75 so the row flags. Prior
-        // revision collapsed Infinity to 0.0, missing the finding.
-        let json = r#"{"ruby":[{"path":"a.rb","class":"leaf","score":"1e999","evidence":0.1}],"javascript":[]}"#;
+        // Infinity.
+        let json = r#"{"ruby":[{"path":"a.rb","class":"branch","score":"1e999","evidence":0.1}],"javascript":[]}"#;
         let r = run(json).expect("valid");
-        assert_eq!(
-            r.low_evidence_high_score.len(),
-            1,
-            "overflow score must remain high: {:?}",
-            r.low_evidence_high_score
-        );
+        assert_eq!(r.low_evidence_high_score[0].score, Some(f64::INFINITY));
     }
 
     #[test]
@@ -668,7 +689,7 @@ mod tests {
         // NoMethodError and Ruby's Gate blows up on this input.
         // We reject with InvalidReport instead of silently
         // treating as missing.
-        let json = r#"{"ruby":[{"path":"a.rb","class":"leaf","score":true,"evidence":0.1}],"javascript":[]}"#;
+        let json = r#"{"ruby":[{"path":"a.rb","class":"branch","score":true,"evidence":0.1}],"javascript":[]}"#;
         let err = run(json).unwrap_err();
         assert!(
             err.to_string().contains("malformed stud-finder report"),
@@ -678,7 +699,7 @@ mod tests {
 
     #[test]
     fn array_evidence_is_rejected_as_invalid_report() {
-        let json = r#"{"ruby":[{"path":"a.rb","class":"leaf","score":0.9,"evidence":[0.1]}],"javascript":[]}"#;
+        let json = r#"{"ruby":[{"path":"a.rb","class":"branch","score":0.9,"evidence":[0.1]}],"javascript":[]}"#;
         let err = run(json).unwrap_err();
         assert!(err.to_string().contains("malformed stud-finder report"));
     }
@@ -708,7 +729,7 @@ mod tests {
     #[test]
     fn exponent_underscore_evidence_flags_low_evidence_high_score() {
         // Composite check — `"1e-0_1"` evidence = 0.1 < 0.5 → low.
-        let json = r#"{"ruby":[{"path":"a.rb","class":"leaf","score":0.9,"evidence":"1e-0_1"}],"javascript":[]}"#;
+        let json = r#"{"ruby":[{"path":"a.rb","class":"branch","score":0.9,"evidence":"1e-0_1"}],"javascript":[]}"#;
         let r = run(json).expect("valid");
         assert_eq!(
             r.low_evidence_high_score.len(),
@@ -742,13 +763,12 @@ mod tests {
     }
 
     #[test]
-    fn score_with_numeric_prefix_triggers_high_score_check() {
+    fn score_with_numeric_prefix_is_coerced() {
         // Ohm P2 on PR #91 r1: `"0.9junk".to_f` is 0.9 in Ruby,
-        // not NaN or garbage. Previously Rust parse failed and
-        // substituted 0.0, missing the finding.
-        let json = r#"{"ruby":[{"path":"a.rb","class":"leaf","score":"0.9junk","evidence":0.1}],"javascript":[]}"#;
+        // not NaN or garbage.
+        let json = r#"{"ruby":[{"path":"a.rb","class":"branch","score":"0.9junk","evidence":0.1}],"javascript":[]}"#;
         let r = run(json).expect("valid");
-        assert_eq!(r.low_evidence_high_score.len(), 1);
+        assert_eq!(r.low_evidence_high_score[0].score, Some(0.9));
     }
 
     #[test]
@@ -757,7 +777,7 @@ mod tests {
         // a NaN. Previously Rust parsed "NaN" to f64::NAN, which
         // failed the `< 0.50` comparison (NaN < anything is false),
         // so the row wasn't flagged.
-        let json = r#"{"ruby":[{"path":"a.rb","class":"leaf","score":0.9,"evidence":"NaN"}],"javascript":[]}"#;
+        let json = r#"{"ruby":[{"path":"a.rb","class":"branch","score":0.9,"evidence":"NaN"}],"javascript":[]}"#;
         let r = run(json).expect("valid");
         assert_eq!(
             r.low_evidence_high_score.len(),
@@ -769,7 +789,7 @@ mod tests {
     #[test]
     fn garbage_string_evidence_coerces_to_zero_matching_ruby() {
         // Ruby `"garbage".to_f == 0.0` → treated as low.
-        let json = r#"{"ruby":[{"path":"a.rb","class":"leaf","score":0.9,"evidence":"garbage"}],"javascript":[]}"#;
+        let json = r#"{"ruby":[{"path":"a.rb","class":"branch","score":0.9,"evidence":"garbage"}],"javascript":[]}"#;
         let r = run(json).expect("valid");
         assert_eq!(
             r.low_evidence_high_score.len(),
