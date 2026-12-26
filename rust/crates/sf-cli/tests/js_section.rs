@@ -274,6 +274,7 @@ fn imports_resolve_the_way_node_and_typescript_do() {
     write("src/plain.ts", "export const a = 1;");
     write("src/broken.js", "function (");
     write("src/broken.ts", "export const a = 1;");
+    write("src/broken.js.ts", "export const a = 1;");
     write("src/widgets/index.js", "");
     write("src/widgets.js", "");
     write("pkg/package.json", r#"{"main": "./lib/start.js"}"#);
@@ -294,6 +295,7 @@ fn imports_resolve_the_way_node_and_typescript_do() {
         ("src/compiled.ts", 1),
         ("src/plain.ts", 0),
         ("src/broken.ts", 0),
+        ("src/broken.js.ts", 0),
         ("src/widgets/index.js", 1),
         ("src/widgets.js", 0),
         ("pkg/lib/start.js", 1),

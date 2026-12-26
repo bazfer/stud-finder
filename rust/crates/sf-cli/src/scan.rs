@@ -19,11 +19,14 @@ pub struct Section {
     pub skipped: usize,
     pub coverage_available: bool,
     pub weights: EffectiveWeights,
+    pub graph: DependencyGraph,
 }
 
 pub struct Scan {
     pub ruby: Section,
     pub js: Section,
+    /// Files that often change together, strongest partner first.
+    pub partners: HashMap<PathBuf, Vec<sf_history::Partner>>,
     pub warnings: Vec<WarningPayload>,
 }
 
@@ -125,7 +128,12 @@ pub fn scan(
     warnings.extend(general_warnings);
     let mut seen = std::collections::HashSet::new();
     warnings.retain(|w| seen.insert(w.code.clone()));
-    Ok(Scan { ruby, js, warnings })
+    Ok(Scan {
+        ruby,
+        js,
+        partners: shared.history.partners,
+        warnings,
+    })
 }
 
 impl Shared<'_> {
@@ -155,6 +163,7 @@ impl Shared<'_> {
                 skipped: source.skipped,
                 coverage_available: has_coverage,
                 weights,
+                graph: source.graph,
             });
         }
 
@@ -262,6 +271,7 @@ impl Shared<'_> {
             skipped: source.skipped,
             coverage_available: has_coverage,
             weights,
+            graph: source.graph,
         })
     }
 }

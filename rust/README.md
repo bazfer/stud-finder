@@ -1,39 +1,66 @@
-# stud-finder — Rust port (work in progress)
+# stud-finder in Rust
 
-This directory holds the Rust port of stud-finder, living on the `rust`
-branch. The Ruby implementation at the repo root is unchanged and
-remains the authoritative CLI while this port is built out.
+A port of stud-finder that gives the same scores as the Ruby version, much
+faster and without needing Ruby, Node, ESLint or dependency-cruiser. It
+needs only `git`.
 
-## Goal
+The Ruby version at the repo root is still the one that gets released.
 
-Data-parity with the Ruby CLI's score / class / evidence model, at
-daemon-fast speed on both whole-repo and PR-diff scans. The CLI surface
-and output shapes (table / json / markdown / csv) stay the same so
-existing consumers of stud-finder's JSON do not have to change.
-
-## Status
-
-Scaffold only. `sf-cli` walks a path and prints how many Ruby and
-JavaScript files it saw. No signals, no scores yet.
-
-## Layout
-
-```
-rust/
-  Cargo.toml          workspace manifest
-  ATTRIBUTION.md      provenance for code adapted from saugatkhadka/ripple
-  crates/
-    sf-core/          shared data model, dependency-graph primitives
-    sf-cli/           the `stud-finder` binary
-```
-
-More crates (`sf-ruby`, `sf-js`, `sf-history`, `sf-coverage`, `sf-score`)
-land as each signal lights up end to end.
-
-## Build
+## Use
 
 ```
 cd rust
-cargo build
-cargo run --bin stud-finder -- ..
+cargo build --release
+target/release/stud-finder path/to/repo
+target/release/stud-finder edges app/models/user.rb path/to/repo
+target/release/stud-finder path/to/repo --output json | target/release/stud-finder gate
+```
+
+The commands, options and output formats are those in the
+[main README](../README.md).
+
+## Differences from the Ruby version
+
+These are deliberate:
+
+- **`rubocop:disable` comments** don't hide a method's complexity. RuboCop
+  skips such methods, so the Ruby version scores the file without them.
+- **Modern Ruby syntax** is always read. Without a `.ruby-version`, the Ruby
+  version assumes Ruby 2.7 and drops files that use newer syntax.
+- **JavaScript** is analysed directly, so nothing has to be installed in the
+  target project. Path aliases from `tsconfig.json`, bundlers and
+  `package.json` `imports` aren't followed. `--js-timeout` is accepted but
+  does nothing.
+- **JavaScript that doesn't parse** is skipped with a `files_skipped`
+  warning. The Ruby version scores it with a complexity of 0.
+- **`.mjs` and `.cjs` files** are scanned.
+- **`edges`** shows the same scores as the main scan. The Ruby version leaves
+  out temporal coupling there.
+- **Small repos and folders outside git** can be scanned, with a warning. The
+  Ruby version refuses them.
+- **Errors in options** exit with status 2, not 1.
+- **JSON** output is indented.
+
+## Layout
+
+| Crate | Job |
+|---|---|
+| `sf-core` | File list and dependency graph |
+| `sf-ruby` | Ruby references and complexity, using Prism |
+| `sf-js` | JavaScript and TypeScript imports and complexity, using oxc |
+| `sf-history` | Churn and temporal coupling from `git log` |
+| `sf-newness` | File age, for the new-file rules and evidence |
+| `sf-coverage` | SimpleCov, LCOV and Cobertura reports |
+| `sf-score` | Percentiles, score and class |
+| `sf-gate` | The `gate` command |
+| `sf-cli` | The `stud-finder` binary |
+
+[ATTRIBUTION.md](ATTRIBUTION.md) records what was adapted from
+[ripple](https://github.com/saugatkhadka/stud-finder/tree/ripple).
+
+## Test
+
+```
+cargo test
+cargo clippy --all-targets -- -D warnings
 ```
