@@ -4,7 +4,7 @@ require 'simplecov'
 SimpleCov.start do
   enable_coverage :branch
   minimum_coverage line: 90, branch: 75
-  add_filter '/spec/'
+  skip '/spec/'
 end
 
 require 'tmpdir'

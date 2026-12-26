@@ -17,7 +17,7 @@ Gem::Specification.new do |spec|
                      'PR. Table, JSON, CSV, and Markdown output.'
   spec.homepage = 'https://github.com/bazfer/stud-finder'
   spec.license = 'MIT'
-  spec.required_ruby_version = '>= 3.2'
+  spec.required_ruby_version = '>= 3.3'
 
   spec.metadata['homepage_uri'] = spec.homepage
   spec.metadata['source_code_uri'] = spec.homepage
@@ -39,5 +39,5 @@ Gem::Specification.new do |spec|
 
   spec.add_development_dependency 'rake', '~> 13.0'
   spec.add_development_dependency 'rspec', '~> 3.12'
-  spec.add_development_dependency 'simplecov', '~> 0.22'
+  spec.add_development_dependency 'simplecov', '~> 1.3', '>= 1.3.3'
 end

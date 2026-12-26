@@ -2,7 +2,6 @@
 
 require 'json'
 require 'open3'
-require 'set'
 require 'timeout'
 
 module StudFinder

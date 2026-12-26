@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require 'rubocop'
-require 'set'
 require_relative 'rails_inference'
 
 module StudFinder
