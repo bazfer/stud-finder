@@ -77,6 +77,16 @@ impl DependencyGraph {
         }
         self.dependencies.get(path).cloned().unwrap_or_default()
     }
+
+    /// The files that refer to `path`. Usually as many as its fan-in, but
+    /// not when another file claims the same constant.
+    pub fn dependents_of(&self, path: &Path) -> HashSet<PathBuf> {
+        self.dependencies
+            .iter()
+            .filter(|(from, targets)| self.files.contains(*from) && targets.contains(path))
+            .map(|(from, _)| from.clone())
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -108,6 +118,10 @@ mod tests {
             [PathBuf::from("c")].into()
         );
         assert!(g.dependencies_of(Path::new("c")).is_empty());
+        assert_eq!(
+            g.dependents_of(Path::new("c")),
+            ["a", "b"].map(PathBuf::from).into()
+        );
     }
 
     #[test]

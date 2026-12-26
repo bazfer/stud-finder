@@ -1,4 +1,4 @@
-//! stud-finder CLI (Rust port, work in progress).
+//! stud-finder CLI (Rust port).
 //!
 //! `scan` analyses the repository and `output` prints the result. This file
 //! parses the options, collects the files and applies the output filters.
@@ -7,6 +7,7 @@
 // the `analyze_ruby_source` function it exercises; print helpers follow.
 #![allow(clippy::items_after_test_module)]
 
+mod edges;
 mod output;
 mod scan;
 
@@ -32,7 +33,7 @@ pub const VERSION: &str = "0.7.0";
 #[command(
     name = "stud-finder",
     version = VERSION,
-    about = "Rank files by structural risk (Rust port, WIP)."
+    about = "Rank files by structural risk."
 )]
 struct Cli {
     /// Repository path to scan.
@@ -187,60 +188,14 @@ fn main() -> Result<()> {
     if raw_argv.get(1).map(String::as_str) == Some("gate") {
         return run_gate_subcommand(&raw_argv[2..]);
     }
+    if raw_argv.get(1).map(String::as_str) == Some("edges") {
+        return edges::run(&raw_argv[2..]);
+    }
     let cli = Cli::parse();
     let path = cli.path.clone().unwrap_or_else(|| PathBuf::from("."));
 
     // Collected warning payloads flow to stderr AND Sections.warnings.
     let mut warnings: Vec<WarningPayload> = Vec::new();
-
-    // Coverage flag resolution:
-    //  - `--coverage` used: ALWAYS emit the `coverage_flag_deprecated`
-    //    warning (Ruby emits it each time the option is parsed,
-    //    regardless of whether a later `--ruby-coverage` wins).
-    //  - `--coverage` AND `--ruby-coverage` together: reject hard.
-    //    Ruby takes last-option-wins; without ARGV order tracking
-    //    we match Ruby's SPIRIT (don't silently pick the wrong
-    //    path) by refusing the ambiguity.
-    // Caught as Ohm's P2 on PR #87.
-    if cli.coverage.is_some() {
-        eprintln!(
-            "Warning: coverage_flag_deprecated: --coverage is deprecated; use --ruby-coverage."
-        );
-        warnings.push(WarningPayload {
-            code: "coverage_flag_deprecated".into(),
-            message: "--coverage is deprecated; use --ruby-coverage instead".into(),
-        });
-    }
-    let coverage_path: Option<PathBuf> = match (cli.ruby_coverage.as_ref(), cli.coverage.as_ref()) {
-        (Some(_), Some(_)) => {
-            eprintln!(
-                "Error: --ruby-coverage and --coverage are mutually exclusive; pass only one."
-            );
-            std::process::exit(2);
-        }
-        (Some(p), None) | (None, Some(p)) => Some(p.clone()),
-        (None, None) => None,
-    };
-
-    let collect_result = collect(&path, &cli.excludes);
-
-    // Ruby `validate_filter_options!` rejects --diff-base combined
-    // with --only (cli.rb:395-396). Match the same hard error so
-    // automation that passes both by mistake fails loudly rather
-    // than getting a logical-AND surprise. Caught as Ohm's P2 on
-    // PR #87.
-    if cli.diff_base.is_some() && cli.only.is_some() {
-        eprintln!("Error: --diff-base and --only are mutually exclusive.");
-        std::process::exit(2);
-    }
-
-    // Ruby `Scorer#validate!` requires branch < trunk; raise with
-    // the exact Ruby error message so automation parsers can
-    // string-match.
-    if cli.branch_threshold >= cli.trunk_threshold {
-        eprintln!("Error: branch-threshold must be strictly less than trunk-threshold.");
-        std::process::exit(2);
-    }
 
     // Parse `--only` into a list once. Ruby `value.split(',').map(&:strip)
     // .reject(&:empty?)` returns an empty array when the user passes
@@ -257,11 +212,7 @@ fn main() -> Result<()> {
     let only_paths: Option<Vec<String>> = only_paths_raw
         .as_ref()
         .map(|paths| rebase_filter_paths(paths, &path));
-    let mut scan = scan::scan(&cli, &path, &collect_result, coverage_path.as_deref())
-        .unwrap_or_else(|err| {
-            eprintln!("{err}");
-            std::process::exit(2);
-        });
+    let (collect_result, mut scan) = scan_or_exit(&cli, &path, &mut warnings);
     let file_count = scan.ruby.rows.len() + scan.js.rows.len();
     let weights = *scan.weights();
     let coverage_available =
@@ -352,6 +303,68 @@ fn main() -> Result<()> {
     );
 
     Ok(())
+}
+
+/// Collect the files under `path` and analyse them, or exit with an error
+/// if the options don't allow it.
+fn scan_or_exit(
+    cli: &Cli,
+    path: &Path,
+    warnings: &mut Vec<WarningPayload>,
+) -> (CollectResult, scan::Scan) {
+    // Ruby `validate_filter_options!` rejects --diff-base combined
+    // with --only (cli.rb:395-396). Match the same hard error so
+    // automation that passes both by mistake fails loudly rather
+    // than getting a logical-AND surprise. Caught as Ohm's P2 on
+    // PR #87.
+    if cli.diff_base.is_some() && cli.only.is_some() {
+        eprintln!("Error: --diff-base and --only are mutually exclusive.");
+        std::process::exit(2);
+    }
+
+    // Coverage flag resolution:
+    //  - `--coverage` used: ALWAYS emit the `coverage_flag_deprecated`
+    //    warning (Ruby emits it each time the option is parsed,
+    //    regardless of whether a later `--ruby-coverage` wins).
+    //  - `--coverage` AND `--ruby-coverage` together: reject hard.
+    //    Ruby takes last-option-wins; without ARGV order tracking
+    //    we match Ruby's SPIRIT (don't silently pick the wrong
+    //    path) by refusing the ambiguity.
+    // Caught as Ohm's P2 on PR #87.
+    if cli.coverage.is_some() {
+        eprintln!(
+            "Warning: coverage_flag_deprecated: --coverage is deprecated; use --ruby-coverage."
+        );
+        warnings.push(WarningPayload {
+            code: "coverage_flag_deprecated".into(),
+            message: "--coverage is deprecated; use --ruby-coverage instead".into(),
+        });
+    }
+    let coverage_path: Option<PathBuf> = match (cli.ruby_coverage.as_ref(), cli.coverage.as_ref()) {
+        (Some(_), Some(_)) => {
+            eprintln!(
+                "Error: --ruby-coverage and --coverage are mutually exclusive; pass only one."
+            );
+            std::process::exit(2);
+        }
+        (Some(p), None) | (None, Some(p)) => Some(p.clone()),
+        (None, None) => None,
+    };
+
+    // Ruby `Scorer#validate!` requires branch < trunk; raise with
+    // the exact Ruby error message so automation parsers can
+    // string-match.
+    if cli.branch_threshold >= cli.trunk_threshold {
+        eprintln!("Error: branch-threshold must be strictly less than trunk-threshold.");
+        std::process::exit(2);
+    }
+
+    let collected = collect(path, &cli.excludes);
+    let scan = scan::scan(cli, path, &collected, coverage_path.as_deref()).unwrap_or_else(|err| {
+        eprintln!("{err}");
+        std::process::exit(2);
+    });
+    (collected, scan)
 }
 
 /// Build the Ruby `filter_note` string — attached below the markdown
@@ -856,12 +869,14 @@ fn resolve_js_module(
     let extension = |path: &Path| path.extension().and_then(|e| e.to_str()).map(str::to_owned);
 
     if !reference.folder {
+        // The file may exist without being scanned, if it didn't parse.
+        if root.join(target).is_file() {
+            return Some(target.clone()).filter(|p| graph.contains(p));
+        }
         if let Some(found) = file(target) {
             return Some(found);
         }
         let sources: &[&str] = match (extension(from).as_deref(), extension(target).as_deref()) {
-            // The file may exist without being scanned, if it didn't parse.
-            _ if root.join(target).exists() => &[],
             (Some("ts" | "tsx"), Some("js")) => &["ts", "tsx"],
             (Some("ts" | "tsx"), Some("jsx")) => &["tsx"],
             _ => &[],

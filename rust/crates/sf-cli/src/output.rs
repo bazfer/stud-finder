@@ -826,7 +826,7 @@ fn class_str(c: Class) -> &'static str {
     c.as_str()
 }
 
-fn format_score(x: f64) -> String {
+pub fn format_score(x: f64) -> String {
     format!("{x:.4}")
 }
 

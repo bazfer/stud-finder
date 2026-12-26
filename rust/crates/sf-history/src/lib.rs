@@ -31,7 +31,7 @@
 //! semantics here match bazfer/stud-finder's Ruby implementation, not
 //! ripple's; no verbatim lift.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -89,6 +89,14 @@ pub struct CouplingPartner {
     pub partners: usize,
 }
 
+/// A file that often changes in the same commits.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Partner {
+    pub path: PathBuf,
+    pub ratio: f64,
+    pub co_changes: usize,
+}
+
 /// Non-fatal observations emitted during analysis — surfaced on stderr
 /// by the caller. `BulkCommitsSkipped` counts how many commits were
 /// large enough to skip from coupling (they still count toward churn).
@@ -120,6 +128,8 @@ pub struct HistoryReport {
     pub churn_commits: HashMap<PathBuf, usize>,
     pub churn_lines: HashMap<PathBuf, usize>,
     pub coupling: HashMap<PathBuf, CouplingPartner>,
+    /// Every partner behind `coupling`, strongest first.
+    pub partners: HashMap<PathBuf, Vec<Partner>>,
     pub warnings: Vec<HistoryWarning>,
     /// `true` when the `git log` subprocess ran cleanly, even if no
     /// commits in the window touched any of the selected files.
@@ -329,12 +339,25 @@ fn parse_log(stdout: &[u8], file_set: &HashSet<PathBuf>, config: HistoryConfig) 
         }
     }
 
-    let coupling = select_strongest_partners(
+    let partners = qualifying_partners(
         &co_matrix,
         &own_changes,
         config.min_co_changes,
         config.coupling_threshold,
     );
+
+    let coupling = partners
+        .iter()
+        .map(|(file, list)| {
+            let strongest = CouplingPartner {
+                partner: list[0].path.clone(),
+                ratio: list[0].ratio,
+                co_changes: list[0].co_changes,
+                partners: list.len(),
+            };
+            (file.clone(), strongest)
+        })
+        .collect();
 
     let mut warnings = Vec::new();
     if bulk_commits_skipped > 0 {
@@ -348,6 +371,7 @@ fn parse_log(stdout: &[u8], file_set: &HashSet<PathBuf>, config: HistoryConfig) 
         churn_commits,
         churn_lines,
         coupling,
+        partners,
         warnings,
         history_succeeded: true,
     }
@@ -362,75 +386,42 @@ fn round4(x: f64) -> f64 {
     (x * 10_000.0).round() / 10_000.0
 }
 
-fn select_strongest_partners(
+/// Every qualifying partner of each file, strongest first. Ties go to the
+/// pair with more co-changes, then to the alphabetically first path.
+fn qualifying_partners(
     co_matrix: &HashMap<(PathBuf, PathBuf), usize>,
     own_changes: &HashMap<PathBuf, usize>,
     min_co_changes: usize,
     coupling_threshold: f64,
-) -> HashMap<PathBuf, CouplingPartner> {
-    // Walk through pairs and record the best partner on each endpoint.
-    // Pre-order by (path, path) so ties break alphabetically on the
-    // partner — BTreeMap keeps the inputs sorted so the tiebreak is
-    // determined by the iteration order Rust gives us.
-    let mut sorted: BTreeMap<&(PathBuf, PathBuf), &usize> = BTreeMap::new();
-    for (k, v) in co_matrix {
-        sorted.insert(k, v);
-    }
-
-    let mut best: HashMap<PathBuf, CouplingPartner> = HashMap::new();
-    // Count of all qualifying partners per file (independent of which
-    // one wins `best`). Matches Ruby `aggregate_partners`'s
-    // `partners.length`. We tally here and fold into each best entry
-    // after the walk so one struct carries both facts.
-    let mut partner_counts: HashMap<PathBuf, usize> = HashMap::new();
-    let mut consider = |file: &Path, partner: &Path, count: usize| {
-        if count < min_co_changes {
-            return;
+) -> HashMap<PathBuf, Vec<Partner>> {
+    let mut partners: HashMap<PathBuf, Vec<Partner>> = HashMap::new();
+    for ((a, b), &co_changes) in co_matrix {
+        let own = |file| own_changes.get(file).copied().unwrap_or(0);
+        let min_own = own(a).min(own(b));
+        if co_changes < min_co_changes || min_own == 0 {
+            continue;
         }
-        let own_a = *own_changes.get(file).unwrap_or(&0);
-        let own_b = *own_changes.get(partner).unwrap_or(&0);
-        let min_own = own_a.min(own_b);
-        if min_own == 0 {
-            return;
-        }
-        let ratio = round4((count as f64) / (min_own as f64));
+        let ratio = round4(co_changes as f64 / min_own as f64);
         if ratio < coupling_threshold {
-            return;
+            continue;
         }
-        *partner_counts.entry(file.to_path_buf()).or_insert(0) += 1;
-        let candidate = CouplingPartner {
-            partner: partner.to_path_buf(),
-            ratio,
-            co_changes: count,
-            partners: 0, // filled in after the walk from partner_counts
-        };
-        match best.get(file) {
-            None => {
-                best.insert(file.to_path_buf(), candidate);
-            }
-            Some(current) => {
-                // Strict > on ratio; tie → strict > on co_changes; tie →
-                // keep earlier (alphabetical, from the sorted walk above).
-                if candidate.ratio > current.ratio
-                    || (candidate.ratio == current.ratio
-                        && candidate.co_changes > current.co_changes)
-                {
-                    best.insert(file.to_path_buf(), candidate);
-                }
-            }
+        for (file, partner) in [(a, b), (b, a)] {
+            partners.entry(file.clone()).or_default().push(Partner {
+                path: partner.clone(),
+                ratio,
+                co_changes,
+            });
         }
-    };
-
-    for ((a, b), count) in &sorted {
-        consider(a, b, **count);
-        consider(b, a, **count);
     }
-    // Fold the partner counts into each best entry so the consumer
-    // doesn't need a second map.
-    for (file, entry) in best.iter_mut() {
-        entry.partners = partner_counts.get(file).copied().unwrap_or(0);
+    for list in partners.values_mut() {
+        list.sort_by(|x, y| {
+            y.ratio
+                .total_cmp(&x.ratio)
+                .then(y.co_changes.cmp(&x.co_changes))
+                .then_with(|| x.path.cmp(&y.path))
+        });
     }
-    best
+    partners
 }
 
 fn split_once_byte(buf: &[u8], needle: u8) -> Option<(&[u8], &[u8])> {
