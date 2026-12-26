@@ -3,7 +3,7 @@
 Changes to the Rust version of stud-finder. The Ruby gem has
 [its own changelog](../CHANGELOG.md).
 
-## Unreleased
+## 0.8.2
 
 - Scans of repos with a long git history are faster, and repeat scans much
   faster. What each commit changed is kept in the repo's `.git/stud-finder`
