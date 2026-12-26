@@ -197,16 +197,6 @@ fn main() -> Result<()> {
     // Collected warning payloads flow to stderr AND Sections.warnings.
     let mut warnings: Vec<WarningPayload> = Vec::new();
 
-    // Ruby `validate_filter_options!` rejects --diff-base combined
-    // with --only (cli.rb:395-396). Match the same hard error so
-    // automation that passes both by mistake fails loudly rather
-    // than getting a logical-AND surprise. Caught as Ohm's P2 on
-    // PR #87.
-    if cli.diff_base.is_some() && cli.only.is_some() {
-        eprintln!("Error: --diff-base and --only are mutually exclusive.");
-        std::process::exit(2);
-    }
-
     // Parse `--only` into a list once. Ruby `value.split(',').map(&:strip)
     // .reject(&:empty?)` returns an empty array when the user passes
     // `--only ""` or `--only ","`; we match that (empty filter → emit
@@ -322,6 +312,16 @@ fn scan_or_exit(
     path: &Path,
     warnings: &mut Vec<WarningPayload>,
 ) -> (CollectResult, scan::Scan) {
+    // Ruby `validate_filter_options!` rejects --diff-base combined
+    // with --only (cli.rb:395-396). Match the same hard error so
+    // automation that passes both by mistake fails loudly rather
+    // than getting a logical-AND surprise. Caught as Ohm's P2 on
+    // PR #87.
+    if cli.diff_base.is_some() && cli.only.is_some() {
+        eprintln!("Error: --diff-base and --only are mutually exclusive.");
+        std::process::exit(2);
+    }
+
     // Coverage flag resolution:
     //  - `--coverage` used: ALWAYS emit the `coverage_flag_deprecated`
     //    warning (Ruby emits it each time the option is parsed,

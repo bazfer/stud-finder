@@ -38,6 +38,10 @@ These are deliberate:
   out temporal coupling there.
 - **Small repos and folders outside git** can be scanned, with a warning. The
   Ruby version refuses them.
+- **`--coverage` with `--ruby-coverage`** is an error. The Ruby version uses
+  whichever comes last.
+- **Equal values** are ordered by path in `edges`. The Ruby version leaves
+  their order undefined.
 - **Errors in options** exit with status 2, not 1.
 - **JSON** output is indented.
 

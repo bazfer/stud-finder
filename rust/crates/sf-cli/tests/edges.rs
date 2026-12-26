@@ -60,3 +60,20 @@ fn an_unknown_file_is_an_error() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("'app/models/nope.rb' was not found"));
     assert!(!edges(repo().path(), &[]).status.success());
 }
+
+#[test]
+fn invalid_option_combinations_are_errors_here_too() {
+    let tmp = repo();
+    for options in [
+        ["--only=a.rb", "--diff-base=HEAD"],
+        ["--coverage=a.xml", "--ruby-coverage=b.xml"],
+        ["--branch-threshold=90", "--trunk-threshold=80"],
+    ] {
+        let args = [&["app/models/tag.rb"], &options[..]].concat();
+        assert_eq!(
+            edges(tmp.path(), &args).status.code(),
+            Some(2),
+            "{options:?}"
+        );
+    }
+}
