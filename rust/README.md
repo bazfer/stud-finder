@@ -43,7 +43,9 @@ These are deliberate:
   out temporal coupling there.
 - **`gate`** treats a file as high-scoring when its own score ranks it as
   trunk or branch in that repo. The Ruby version looks for a score of 0.75 or
-  more, which many repos rarely reach.
+  more, which many repos rarely reach. When evidence is missing for the whole
+  scan (`--no-newness`, or a shallow clone that can't be completed), every
+  trunk and branch file is reported, which fails a run with `--enforce`.
 - **Folders with fewer than five files, or outside git,** can be scanned, with
   a warning. The Ruby version refuses them.
 - **`--coverage` with `--ruby-coverage`** is an error. The Ruby version uses

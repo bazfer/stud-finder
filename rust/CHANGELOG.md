@@ -3,8 +3,11 @@
 Changes to the Rust version of stud-finder. The Ruby gem has
 [its own changelog](../CHANGELOG.md).
 
-## Unreleased
+## 0.8.1
 
+- A path that doesn't exist, or isn't a folder, is now an error with exit
+  status 2. Before, the scan came back empty with exit status 0, so an
+  automated check with a mistyped path could pass.
 - `gate` now reports low evidence for any file whose own score ranks it as
   trunk or branch. Before, it only looked at scores of 0.75 or more, so it
   missed most risky files in many repos.

@@ -319,6 +319,17 @@ fn scan_or_exit(
         std::process::exit(2);
     }
 
+    // Without this, a mistyped path would look like an empty repo.
+    if !path.is_dir() {
+        let problem = if path.exists() {
+            "is not a folder"
+        } else {
+            "does not exist"
+        };
+        eprintln!("Error: {} {problem}.", path.display());
+        std::process::exit(2);
+    }
+
     // Coverage flag resolution:
     //  - `--coverage` used: ALWAYS emit the `coverage_flag_deprecated`
     //    warning (Ruby emits it each time the option is parsed,
