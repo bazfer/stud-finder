@@ -22,7 +22,16 @@ The full table adds `fan_in`, `fan_out`, `instability`, `complexity`, `churn_com
 
 ## Install
 
-After the gem is published:
+On Linux or macOS, download the Rust version. It is a single program that needs only `git`:
+
+```bash
+mkdir -p ~/.local/bin
+curl -fsSL "https://github.com/bazfer/stud-finder/releases/latest/download/stud-finder-$(uname -s)-$(uname -m).tar.gz" | tar -xzf - -C ~/.local/bin stud-finder
+```
+
+`~/.local/bin` has to be on your `PATH`. Each [release](https://github.com/bazfer/stud-finder/releases) also lists SHA-256 checksums. The Rust version takes the same options as the gem; [rust/README.md](rust/README.md) lists where the two differ.
+
+### Ruby gem
 
 ```bash
 gem install stud-finder
@@ -44,7 +53,7 @@ gem 'stud-finder', git: 'https://github.com/bazfer/stud-finder'
 
 Or clone and run directly.
 
-**Requirements:** Ruby >= 3.3. For JavaScript support, install `dependency-cruiser` and `eslint` in the target project (`npm install -D dependency-cruiser eslint`).
+**Requirements for the gem:** Ruby >= 3.3. For JavaScript support, install `dependency-cruiser` and `eslint` in the target project (`npm install -D dependency-cruiser eslint`).
 
 ---
 

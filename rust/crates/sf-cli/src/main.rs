@@ -24,10 +24,9 @@ use walkdir::WalkDir;
 
 use output::{OutputFormat, Sections, WarningPayload};
 
-/// Stud-finder version, shared with the Ruby gem. `--version`
-/// prints this and exits 0. Keep in sync with
-/// `lib/stud_finder/version.rb`.
-pub const VERSION: &str = "0.7.0";
+/// The version in `rust/Cargo.toml`, which releases are tagged with
+/// (`rust-v…`). The Ruby gem has its own.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Parser, Debug)]
 #[command(

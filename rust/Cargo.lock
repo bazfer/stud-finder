@@ -821,7 +821,7 @@ dependencies = [
 
 [[package]]
 name = "sf-cli"
-version = "0.0.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -841,11 +841,11 @@ dependencies = [
 
 [[package]]
 name = "sf-core"
-version = "0.0.0"
+version = "0.8.0"
 
 [[package]]
 name = "sf-coverage"
-version = "0.0.0"
+version = "0.8.0"
 dependencies = [
  "roxmltree",
  "serde_json",
@@ -854,21 +854,21 @@ dependencies = [
 
 [[package]]
 name = "sf-gate"
-version = "0.0.0"
+version = "0.8.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "sf-history"
-version = "0.0.0"
+version = "0.8.0"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "sf-js"
-version = "0.0.0"
+version = "0.8.0"
 dependencies = [
  "oxc_allocator",
  "oxc_ast",
@@ -880,7 +880,7 @@ dependencies = [
 
 [[package]]
 name = "sf-newness"
-version = "0.0.0"
+version = "0.8.0"
 dependencies = [
  "libc",
  "tempfile",
@@ -888,14 +888,14 @@ dependencies = [
 
 [[package]]
 name = "sf-ruby"
-version = "0.0.0"
+version = "0.8.0"
 dependencies = [
  "ruby-prism",
 ]
 
 [[package]]
 name = "sf-score"
-version = "0.0.0"
+version = "0.8.0"
 dependencies = [
  "sf-core",
  "sf-newness",
