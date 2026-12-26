@@ -2064,3 +2064,28 @@ fn js_only_repo_uses_js_section_weights_not_ruby_zeroes() {
         "JS-only repo must report nonzero complexity weight; got {weights:?}"
     );
 }
+
+#[test]
+fn path_that_is_not_a_folder_is_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("a.rb");
+    std::fs::write(&file, "x = 1\n").unwrap();
+    let missing = tmp.path().join("missing");
+
+    for (path, problem) in [(&missing, "does not exist"), (&file, "is not a folder")] {
+        for args in [vec![], vec!["--output", "json"], vec!["edges", "a.rb"]] {
+            let out = Command::new(stud_finder_bin())
+                .args(&args)
+                .arg(path)
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(2), "{args:?}");
+            assert!(out.stdout.is_empty(), "{args:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stderr),
+                format!("Error: {} {problem}.\n", path.display()),
+                "{args:?}"
+            );
+        }
+    }
+}
