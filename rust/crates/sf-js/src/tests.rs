@@ -477,6 +477,8 @@ fn type_only_imports_are_not_dependencies_in_typescript() {
         import { f } from './erased_f';
         export type { G } from './erased_g';
         export { H } from './kept_h';
+        export { type I, type J } from './erased_i';
+        export { type K, l } from './kept_l';
         const x: B = c(<D />);
         type F = typeof f;
     "#;
@@ -486,7 +488,7 @@ fn type_only_imports_are_not_dependencies_in_typescript() {
         .collect();
     assert_eq!(
         targets,
-        ["kept_c", "kept_d", "kept_e", "kept_h"].map(PathBuf::from)
+        ["kept_c", "kept_d", "kept_e", "kept_h", "kept_l"].map(PathBuf::from)
     );
 }
 

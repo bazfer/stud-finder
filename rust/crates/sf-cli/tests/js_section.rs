@@ -272,13 +272,16 @@ fn imports_resolve_the_way_node_and_typescript_do() {
     write("src/user.service.ts", "export const a = 1;");
     write("src/compiled.ts", "export const a = 1;");
     write("src/plain.ts", "export const a = 1;");
+    write("src/broken.js", "function (");
+    write("src/broken.ts", "export const a = 1;");
     write("src/widgets/index.js", "");
     write("src/widgets.js", "");
     write("pkg/package.json", r#"{"main": "./lib/start.js"}"#);
     write("pkg/lib/start.js", "");
     write(
         "src/app.ts",
-        "import { a } from './user.service'; import { a as b } from './compiled.js'; f(a, b);",
+        "import { a } from './user.service'; import { a as b } from './compiled.js'; \
+         import './broken.js'; f(a, b);",
     );
     write(
         "src/main.js",
@@ -290,6 +293,7 @@ fn imports_resolve_the_way_node_and_typescript_do() {
         ("src/user.service.ts", 1),
         ("src/compiled.ts", 1),
         ("src/plain.ts", 0),
+        ("src/broken.ts", 0),
         ("src/widgets/index.js", 1),
         ("src/widgets.js", 0),
         ("pkg/lib/start.js", 1),

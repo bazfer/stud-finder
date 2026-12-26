@@ -207,7 +207,10 @@ impl<'a> Visit<'a> for ImportCollector<'_> {
     }
 
     fn visit_export_named_declaration(&mut self, it: &oxc_ast::ast::ExportNamedDeclaration<'a>) {
-        if let Some(src) = it.source.as_ref().filter(|_| !it.export_kind.is_type()) {
+        // `export {} from` with only types is dropped like the imports are.
+        let only_types = it.export_kind.is_type()
+            || (!it.specifiers.is_empty() && it.specifiers.iter().all(|s| s.export_kind.is_type()));
+        if let Some(src) = it.source.as_ref().filter(|_| !only_types) {
             self.specifiers.push(src.value.to_string());
         }
         walk::walk_export_named_declaration(self, it);

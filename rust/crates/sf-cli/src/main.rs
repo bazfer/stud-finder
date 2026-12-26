@@ -832,8 +832,8 @@ const JS_EXTS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs"];
 
 /// The scanned file a relative import points to, tried in Node's order: the
 /// exact path, the path with an extension added, then the folder's
-/// `package.json` entry point or index file. In TypeScript, `./x.js` can
-/// also mean `x.ts`, since imports there name the compiled file.
+/// `package.json` entry point or index file. In TypeScript, `./x.js` means
+/// `x.ts` if there is no `x.js`, since imports there name the compiled file.
 fn resolve_js_module(
     graph: &DependencyGraph,
     root: &Path,
@@ -860,6 +860,8 @@ fn resolve_js_module(
             return Some(found);
         }
         let sources: &[&str] = match (extension(from).as_deref(), extension(target).as_deref()) {
+            // The file may exist without being scanned, if it didn't parse.
+            _ if root.join(target).exists() => &[],
             (Some("ts" | "tsx"), Some("js")) => &["ts", "tsx"],
             (Some("ts" | "tsx"), Some("jsx")) => &["tsx"],
             _ => &[],
