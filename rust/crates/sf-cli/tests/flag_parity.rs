@@ -1546,6 +1546,7 @@ fn coupling_max_commit_files_cap_one_suppresses_coupling_with_bulk_warning() {
 
     let out = Command::new(stud_finder_bin())
         .arg(repo)
+        .arg("--verbose")
         .arg("--coupling-max-commit-files")
         .arg("1")
         .arg("--output")
