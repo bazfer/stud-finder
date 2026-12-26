@@ -4,14 +4,6 @@
 //! per-file facts; `sf-score` consumes those facts to produce the
 //! stud-finder composite score, classification, and evidence. `sf-cli`
 //! glues them together.
-//!
-//! Current surface: the file/language tag, a minimal dependency graph
-//! keyed by "primary class" (basename-derived), and a `fan_in` lookup.
-//! The primary-class resolver is deliberately simple — it recovers the
-//! Zeitwerk-style file ↔ class correspondence only for files whose class
-//! name matches the basename directly. Nested-namespace files, Rails-root
-//! stripping (`app/models/`, `app/services/`, `lib/`), and multi-constant
-//! files all come in later slices.
 
 mod graph;
 

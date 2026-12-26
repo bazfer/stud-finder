@@ -13,11 +13,11 @@ fn tiny_graph() -> DependencyGraph {
     // Profile: fan_in 0, fan_out 2 (-> User, Order)
     // Checkout: fan_in 0, fan_out 2 (-> Order, User)
     // Noop: fan_in 0, fan_out 0
-    g.add_reference("app/models/user.rb", "Order");
-    g.add_reference("app/models/profile.rb", "User");
-    g.add_reference("app/models/profile.rb", "Order");
-    g.add_reference("app/services/checkout.rb", "Order");
-    g.add_reference("app/services/checkout.rb", "User");
+    g.add_path_edge("app/models/user.rb", "app/models/order.rb");
+    g.add_path_edge("app/models/profile.rb", "app/models/user.rb");
+    g.add_path_edge("app/models/profile.rb", "app/models/order.rb");
+    g.add_path_edge("app/services/checkout.rb", "app/models/order.rb");
+    g.add_path_edge("app/services/checkout.rb", "app/models/user.rb");
     g
 }
 
@@ -129,13 +129,13 @@ fn floor_test_graph() -> DependencyGraph {
     }
     for i in 0..peer_count {
         for offset in 1..=50 {
-            let target_class = format!("Peer{}", (i + offset) % peer_count);
-            g.add_reference(format!("peer_{i}.rb"), target_class);
+            let target = format!("peer_{}.rb", (i + offset) % peer_count);
+            g.add_path_edge(format!("peer_{i}.rb"), target);
         }
     }
     g.register_file("hot.rb");
     for i in 0..30 {
-        g.add_reference(format!("peer_{i}.rb"), "Hot");
+        g.add_path_edge(format!("peer_{i}.rb"), "hot.rb");
     }
     g
 }
@@ -174,12 +174,12 @@ fn fan_in_floor_never_downgrades_a_trunk_that_meets_the_count() {
     let mut g = DependencyGraph::new();
     g.register_file("top.rb");
     for i in 0..30 {
-        g.add_reference("top.rb", format!("Dep{i}"));
+        g.add_path_edge("top.rb", format!("dep{i}.rb"));
     }
     for i in 0..30 {
         let f = format!("caller_{i}.rb");
         g.register_file(&f);
-        g.add_reference(&f, "Top");
+        g.add_path_edge(&f, "top.rb");
     }
 
     let no_floor = Scorer::with_thresholds(TRUNK_THRESHOLD_PCT, BRANCH_THRESHOLD_PCT, usize::MAX);
@@ -225,8 +225,8 @@ fn two_files_with_same_signals_both_get_zero_pct() {
     let mut g = DependencyGraph::new();
     g.register_file("a.rb");
     g.register_file("b.rb");
-    g.add_reference("a.rb", "External");
-    g.add_reference("b.rb", "External");
+    g.add_path_edge("a.rb", "external.rb");
+    g.add_path_edge("b.rb", "external.rb");
     let rows = Scorer::new().score(&g);
     for r in rows {
         assert_eq!(r.fan_in_pct, 0.0);
@@ -248,12 +248,12 @@ fn three_signal_renormalization_weights_sum_to_one_over_all_four_base() {
     let mut g = DependencyGraph::new();
     g.register_file("top.rb");
     for i in 0..5 {
-        g.add_reference("top.rb", format!("Dep{i}"));
+        g.add_path_edge("top.rb", format!("dep{i}.rb"));
     }
     for i in 0..5 {
         let f = format!("caller_{i}.rb");
         g.register_file(&f);
-        g.add_reference(&f, "Top");
+        g.add_path_edge(&f, "top.rb");
     }
     let mut cx_entries = vec![("top.rb", 20usize)];
     for i in 0..5 {
@@ -301,8 +301,8 @@ fn complexity_floor_test_graph() -> (DependencyGraph, HashMap<PathBuf, usize>) {
     }
     for i in 0..peer_count {
         for offset in 1..=10 {
-            let target = format!("Peer{}", (i + offset) % peer_count);
-            g.add_reference(format!("peer_{i}.rb"), target);
+            let target = format!("peer_{}.rb", (i + offset) % peer_count);
+            g.add_path_edge(format!("peer_{i}.rb"), target);
         }
     }
     g.register_file("spiky.rb");
@@ -358,12 +358,12 @@ fn complexity_floor_never_downgrades_trunk_or_branch() {
     let mut g = DependencyGraph::new();
     g.register_file("top.rb");
     for i in 0..30 {
-        g.add_reference("top.rb", format!("Dep{i}"));
+        g.add_path_edge("top.rb", format!("dep{i}.rb"));
     }
     for i in 0..30 {
         let f = format!("caller_{i}.rb");
         g.register_file(&f);
-        g.add_reference(&f, "Top");
+        g.add_path_edge(&f, "top.rb");
     }
     let mut cx = HashMap::new();
     cx.insert(PathBuf::from("top.rb"), 20);
@@ -421,14 +421,14 @@ fn four_signal_renormalization_weights_sum_to_one() {
     let mut g = DependencyGraph::new();
     g.register_file("top.rb");
     for i in 0..5 {
-        g.add_reference("top.rb", format!("Dep{i}"));
+        g.add_path_edge("top.rb", format!("dep{i}.rb"));
     }
     let mut cx_entries: Vec<(&str, usize)> = vec![("top.rb", 20)];
     let mut churn_entries: Vec<(&str, usize, usize)> = vec![("top.rb", 20, 200)];
     for i in 0..5 {
         let f_name = Box::leak(format!("caller_{i}.rb").into_boxed_str()) as &'static str;
         g.register_file(f_name);
-        g.add_reference(f_name, "Top");
+        g.add_path_edge(f_name, "top.rb");
         cx_entries.push((f_name, 1));
         churn_entries.push((f_name, 1, 10));
     }
@@ -521,9 +521,9 @@ fn coupling_appears_in_row_and_lifts_composite() {
     g.register_file("a.rb");
     g.register_file("b.rb");
     g.register_file("c.rb");
-    g.add_reference("a.rb", "External");
-    g.add_reference("b.rb", "External");
-    g.add_reference("c.rb", "External");
+    g.add_path_edge("a.rb", "external.rb");
+    g.add_path_edge("b.rb", "external.rb");
+    g.add_path_edge("c.rb", "external.rb");
 
     let mut coupling = HashMap::new();
     coupling.insert(
@@ -778,8 +778,8 @@ fn coverage_appears_in_row_and_lifts_composite() {
     let mut g = DependencyGraph::new();
     g.register_file("a.rb");
     g.register_file("b.rb");
-    g.add_reference("a.rb", "External");
-    g.add_reference("b.rb", "External");
+    g.add_path_edge("a.rb", "external.rb");
+    g.add_path_edge("b.rb", "external.rb");
 
     // a.rb has 100% coverage; b.rb has 0% coverage. Everything else
     // equal (same fan_in / fan_out / complexity / churn). Per Ruby
@@ -856,10 +856,10 @@ fn interaction_cross_term_is_fan_in_risk_product() {
     g.register_file("safe.rb");
     g.register_file("c.rb");
     g.register_file("d.rb");
-    g.add_reference("c.rb", "Hot");
-    g.add_reference("c.rb", "Safe");
-    g.add_reference("d.rb", "Hot");
-    g.add_reference("d.rb", "Safe");
+    g.add_path_edge("c.rb", "hot.rb");
+    g.add_path_edge("c.rb", "safe.rb");
+    g.add_path_edge("d.rb", "hot.rb");
+    g.add_path_edge("d.rb", "safe.rb");
 
     let signals = signals_with_coverage(
         &g,
@@ -1142,7 +1142,7 @@ fn coupling_partners_count_forwards_from_signal() {
     g.register_file("d.rb");
     // Give everyone a reference so percentiles aren't all zero.
     for p in ["a.rb", "b.rb", "c.rb", "d.rb"] {
-        g.add_reference(p, "External");
+        g.add_path_edge(p, "external.rb");
     }
 
     let mut coupling = HashMap::new();
@@ -1232,17 +1232,17 @@ fn apply_newness_promotes_new_file_with_trunk_dependency_to_trunk_adjacent() {
     }
     for i in 0..peer_count {
         for offset in 1..=50 {
-            let target_class = format!("Peer{}", (i + offset) % peer_count);
-            g.add_reference(format!("peer_{i}.rb"), target_class);
+            let target = format!("peer_{}.rb", (i + offset) % peer_count);
+            g.add_path_edge(format!("peer_{i}.rb"), target);
         }
     }
     g.register_file("hot.rb");
     for i in 0..30 {
-        g.add_reference(format!("peer_{i}.rb"), "Hot");
+        g.add_path_edge(format!("peer_{i}.rb"), "hot.rb");
     }
     // Hot's score needs a boost into Trunk — feed it churn.
     g.register_file("new.rb");
-    g.add_reference("new.rb", "Hot"); // new.rb depends on hot.rb
+    g.add_path_edge("new.rb", "hot.rb"); // new.rb depends on hot.rb
     let mut churn_commits = HashMap::new();
     let mut churn_lines = HashMap::new();
     churn_commits.insert(PathBuf::from("hot.rb"), 100);
@@ -1465,8 +1465,8 @@ fn apply_newness_does_not_cascade_trunk_promotions() {
     }
     // a.rb earns Trunk via lots of fan_in. We'll fake Trunk below
     // by directly injecting class state after scoring — simpler.
-    g.add_reference("b.rb", "A");
-    g.add_reference("c.rb", "B");
+    g.add_path_edge("b.rb", "a.rb");
+    g.add_path_edge("c.rb", "b.rb");
     let mut rows = Scorer::new().score(&g);
     // Freeze the pre-apply_newness class map: only a.rb starts as
     // Trunk; b.rb and c.rb start as Leaf. This is the state that

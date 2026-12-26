@@ -796,7 +796,6 @@ name = "sf-ruby"
 version = "0.0.0"
 dependencies = [
  "ruby-prism",
- "sf-core",
 ]
 
 [[package]]

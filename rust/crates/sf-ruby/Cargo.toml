@@ -8,5 +8,4 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-sf-core.workspace = true
 ruby-prism = "2.1"

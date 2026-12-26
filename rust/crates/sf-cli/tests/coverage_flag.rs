@@ -1,6 +1,6 @@
 //! `--coverage` flag end-to-end: build a tempdir Ruby repo, drop a
 //! SimpleCov resultset.json beside it, run the binary with the flag,
-//! assert a `coverage` column appears in the output.
+//! assert each row carries its coverage.
 
 use std::process::Command;
 
@@ -36,6 +36,7 @@ fn coverage_flag_adds_coverage_column_with_rate() {
         .arg(repo)
         .arg("--coverage")
         .arg(repo.join("coverage.json"))
+        .args(["--output", "json"])
         .output()
         .expect("stud-finder");
     assert!(
@@ -43,21 +44,13 @@ fn coverage_flag_adds_coverage_column_with_rate() {
         "cli failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("coverage"),
-        "header missing coverage column: {stdout}"
-    );
-    // order.rb has 3/3 = 1.00; payment.rb has 1/2 = 0.50. Both values
-    // should appear somewhere in the output (format `1.00` / `0.50`).
-    assert!(
-        stdout.contains("1.00"),
-        "expected 1.00 coverage for order.rb: {stdout}"
-    );
-    assert!(
-        stdout.contains("0.50"),
-        "expected 0.50 coverage for payment.rb: {stdout}"
-    );
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    let coverage = |path: &str| {
+        let rows = json["ruby"].as_array().unwrap();
+        rows.iter().find(|r| r["path"] == path).unwrap()["coverage"].clone()
+    };
+    assert_eq!(coverage("order.rb"), 1.0);
+    assert_eq!(coverage("payment.rb"), 0.5);
 }
 
 #[test]
