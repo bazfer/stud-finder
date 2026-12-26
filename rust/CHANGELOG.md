@@ -1,0 +1,16 @@
+# Changelog
+
+Changes to the Rust version of stud-finder. The Ruby gem has
+[its own changelog](../CHANGELOG.md).
+
+## 0.8.0
+
+First release of the Rust version, for Linux and macOS.
+
+- One program that needs only `git`: no Ruby, Node, ESLint or
+  dependency-cruiser.
+- The same commands, options and output formats as the Ruby gem, and scores
+  that match it apart from a few
+  [deliberate differences](https://github.com/bazfer/stud-finder/blob/main/rust/README.md#differences-from-the-ruby-version).
+- The `edges` command shows what depends on a file, what it depends on, and
+  what tends to change with it.

@@ -2,19 +2,23 @@
 
 A port of stud-finder that scores files like the Ruby version, apart from
 the differences below, and runs much faster. Running it takes only `git`:
-no Ruby, Node, ESLint or dependency-cruiser. Building it takes Rust 1.85 or
-later.
+no Ruby, Node, ESLint or dependency-cruiser.
 
-The Ruby version at the repo root is still the one that gets released.
+## Install
+
+The [main README](../README.md#install) has the download for Linux and macOS.
+To build it yourself, with Rust 1.85 or later:
+
+```
+cargo install --locked --git https://github.com/bazfer/stud-finder sf-cli
+```
 
 ## Use
 
 ```
-cd rust
-cargo build --release
-target/release/stud-finder path/to/repo
-target/release/stud-finder edges app/models/user.rb path/to/repo
-target/release/stud-finder path/to/repo --output json | target/release/stud-finder gate
+stud-finder path/to/repo
+stud-finder edges app/models/user.rb path/to/repo
+stud-finder path/to/repo --output json | stud-finder gate
 ```
 
 The commands, options and output formats are those in the
@@ -69,3 +73,13 @@ These are deliberate:
 cargo test
 cargo clippy --all-targets -- -D warnings
 ```
+
+## Release
+
+1. Set the version in `Cargo.toml`, run `cargo check` to update `Cargo.lock`,
+   and describe the changes in [CHANGELOG.md](CHANGELOG.md).
+2. Once that is on `main`, push a tag such as `rust-v0.8.0`.
+
+The tag starts [rust-release.yml](../.github/workflows/rust-release.yml), which
+tests and builds each platform and publishes a GitHub release. Tags starting
+with `v` publish the Ruby gem instead.

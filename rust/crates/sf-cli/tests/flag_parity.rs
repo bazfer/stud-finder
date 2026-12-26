@@ -590,9 +590,7 @@ fn diff_base_does_set_meta_filtered() {
 
 #[test]
 fn version_flag_prints_version_and_exits_zero() {
-    // Ruby `--version` prints `StudFinder::VERSION` and exits 0.
-    // The Rust port carries the same const; must match Ruby's
-    // `lib/stud_finder/version.rb`.
+    // The version comes from `rust/Cargo.toml`, not from the Ruby gem.
     let out = Command::new(stud_finder_bin())
         .arg("--version")
         .output()
@@ -600,7 +598,7 @@ fn version_flag_prints_version_and_exits_zero() {
     assert!(out.status.success(), "--version must exit 0");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("0.7.0"),
+        stdout.contains(env!("CARGO_PKG_VERSION")),
         "--version must print VERSION: {stdout}"
     );
 }

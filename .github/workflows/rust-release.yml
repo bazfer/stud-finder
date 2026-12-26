@@ -1,0 +1,96 @@
+name: Rust release
+
+# Pushing a rust-v* tag publishes a GitHub release. Pull requests that change
+# the release setup build the same archives without publishing them.
+on:
+  push:
+    tags: ['rust-v*']
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/rust-release.yml'
+      - 'rust/Cargo.toml'
+      - 'rust/scripts/**'
+      - 'rust/licenses/**'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+    working-directory: rust
+
+jobs:
+  build:
+    name: Build (${{ matrix.asset }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        # The asset names end in the output of `uname -s` and `uname -m`,
+        # which the install command in the README relies on.
+        include:
+          - { asset: Linux-x86_64, os: ubuntu-24.04, target: x86_64-unknown-linux-musl }
+          - { asset: Linux-aarch64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { asset: Darwin-arm64, os: macos-15, target: aarch64-apple-darwin }
+          - { asset: Darwin-x86_64, os: macos-15-intel, target: x86_64-apple-darwin }
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag matches the version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "sf-cli") | .version')
+          if [ "$GITHUB_REF_NAME" != "rust-v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in rust/Cargo.toml"
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo test --locked --target ${{ matrix.target }}
+      - run: cargo build --locked --release -p sf-cli --target ${{ matrix.target }}
+      - name: Package
+        run: |
+          mkdir pkg
+          cp target/${{ matrix.target }}/release/stud-finder ../LICENSE ATTRIBUTION.md README.md pkg/
+          scripts/third-party-licenses.sh ${{ matrix.target }} > pkg/THIRD-PARTY-LICENSES
+          tar -czf stud-finder-${{ matrix.asset }}.tar.gz -C pkg stud-finder LICENSE ATTRIBUTION.md README.md THIRD-PARTY-LICENSES
+      - name: Try the packaged program
+        run: |
+          mkdir try
+          tar -xzf "stud-finder-$(uname -s)-$(uname -m).tar.gz" -C try stud-finder
+          try/stud-finder --version
+          try/stud-finder .. --top 3
+      - uses: actions/upload-artifact@v7
+        with:
+          name: stud-finder-${{ matrix.asset }}
+          path: rust/stud-finder-${{ matrix.asset }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: rust/dist
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#rust-v}
+          awk -v heading="## $version" '$0 == heading { found = 1; next } /^## / { found = 0 } found' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::rust/CHANGELOG.md has no entry for $version"
+            exit 1
+          fi
+          (cd dist && sha256sum *.tar.gz > SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "stud-finder $version" --notes-file notes.md dist/*
