@@ -109,10 +109,32 @@ fn quiet_repos_are_flagged() {
 }
 
 #[test]
-fn skipped_files_are_flagged() {
-    let tmp = repo(1);
-    std::fs::write(tmp.path().join("broken.rb"), "class (").unwrap();
-    assert!(warnings(&json(tmp.path(), &[])).contains(&"files_skipped"));
+fn skipped_files_are_flagged_even_when_a_whole_language_is_skipped() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("fine.rb"), "x = 1").unwrap();
+    std::fs::write(tmp.path().join("broken.js"), "function (").unwrap();
+    let json = json(tmp.path(), &[]);
+    assert_eq!(json["meta"]["files_skipped"], 1);
+    assert!(warnings(&json).contains(&"files_skipped"));
+}
+
+#[test]
+fn verbose_adds_the_details_to_stderr() {
+    let tmp = repo(2);
+    let root = tmp.path();
+    std::fs::write(root.join("broken.rb"), "class (").unwrap();
+    std::fs::write(root.join("broken.js"), "function (").unwrap();
+    let stderr = |args: &[&str]| {
+        let args = [&["--coupling-max-commit-files", "1"], args].concat();
+        String::from_utf8(run(root, &args).stderr).unwrap()
+    };
+    let details = ["broken.rb", "broken.js", "2 bulk commits"];
+
+    let quiet = stderr(&[]);
+    assert!(quiet.contains("1 ruby files skipped"), "{quiet}");
+    assert!(details.iter().all(|d| !quiet.contains(d)), "{quiet}");
+    let verbose = stderr(&["--verbose"]);
+    assert!(details.iter().all(|d| verbose.contains(d)), "{verbose}");
 }
 
 #[test]

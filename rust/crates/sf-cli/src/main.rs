@@ -80,10 +80,8 @@ struct Cli {
     /// matching rows are emitted.
     #[arg(long)]
     only: Option<String>,
-    /// Print suppressed per-file warnings to stderr. In Ruby this
-    /// toggles additional stderr detail; in Rust most warnings are
-    /// already emitted — the flag is accepted for parity and will
-    /// expand verbosity in follow-ups.
+    /// Name each skipped file, and say how many bulk commits were left
+    /// out of coupling, on stderr.
     #[arg(long)]
     verbose: bool,
     /// Percentile cutoff for the `trunk` class (default 85). A file
@@ -787,6 +785,7 @@ fn diff_names(repo_root: &Path, base: &str) -> Result<HashSet<PathBuf>, String> 
 fn build_js_signals(
     root: &Path,
     files: &[FileRef],
+    verbose: bool,
 ) -> (DependencyGraph, HashMap<PathBuf, usize>, usize) {
     let mut graph = DependencyGraph::new();
     let mut complexity: HashMap<PathBuf, usize> = HashMap::new();
@@ -804,17 +803,21 @@ fn build_js_signals(
         let source = match std::fs::read_to_string(&abs) {
             Ok(s) => s,
             Err(err) => {
-                eprintln!("stud-finder: read {}: {}", abs.display(), err);
+                if verbose {
+                    eprintln!("stud-finder: read {}: {}", abs.display(), err);
+                }
                 skipped += 1;
                 continue;
             }
         };
         let report = sf_js::max_complexity(&source, Some(file.path.as_path()));
         if !report.parsed_cleanly {
-            eprintln!(
-                "stud-finder: {} had parse errors; excluding the file from the JS scored population",
-                file.path.display()
-            );
+            if verbose {
+                eprintln!(
+                    "stud-finder: {} had parse errors; excluding the file from the JS scored population",
+                    file.path.display()
+                );
+            }
             skipped += 1;
             continue;
         }
@@ -1077,6 +1080,7 @@ fn build_signals(
     root: &Path,
     files: &[FileRef],
     rails_inference: bool,
+    verbose: bool,
 ) -> (DependencyGraph, HashMap<PathBuf, usize>, usize) {
     let mut graph = DependencyGraph::new();
     let mut complexity: HashMap<PathBuf, usize> = HashMap::new();
@@ -1094,7 +1098,9 @@ fn build_signals(
         let source = match std::fs::read_to_string(&abs) {
             Ok(s) => s,
             Err(err) => {
-                eprintln!("stud-finder: read {}: {}", abs.display(), err);
+                if verbose {
+                    eprintln!("stud-finder: read {}: {}", abs.display(), err);
+                }
                 skipped += 1;
                 continue;
             }
@@ -1106,10 +1112,12 @@ fn build_signals(
                 complexity.insert(file.path.clone(), cx);
             }
             Analysis::Excluded => {
-                eprintln!(
-                    "stud-finder: {} had parse errors; excluding the file from the scored population",
-                    file.path.display()
-                );
+                if verbose {
+                    eprintln!(
+                        "stud-finder: {} had parse errors; excluding the file from the scored population",
+                        file.path.display()
+                    );
+                }
                 skipped += 1;
             }
         }

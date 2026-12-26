@@ -93,13 +93,13 @@ pub fn scan(
 ) -> Result<Scan, String> {
     let ruby = Source::new(
         "ruby",
-        crate::build_signals(root, &collected.files, !cli.no_rails_inference),
+        crate::build_signals(root, &collected.files, !cli.no_rails_inference, cli.verbose),
         ruby_coverage,
         root,
     )?;
     let js = Source::new(
         "javascript",
-        crate::build_js_signals(root, &collected.files),
+        crate::build_js_signals(root, &collected.files, cli.verbose),
         cli.js_coverage.as_deref(),
         root,
     )?;
@@ -138,6 +138,19 @@ pub fn scan(
 
 impl Shared<'_> {
     fn score(&self, source: Source, warnings: &mut Vec<WarningPayload>) -> Result<Section, String> {
+        // Before anything else: every file of the language may be skipped.
+        if source.skipped > 0 {
+            if !self.cli.verbose {
+                eprintln!(
+                    "stud-finder: {} {} files skipped; run with --verbose to list them",
+                    source.skipped, source.language
+                );
+            }
+            warnings.push(WarningPayload {
+                code: "files_skipped".into(),
+                message: "one or more files were skipped during analysis".into(),
+            });
+        }
         let files: Vec<PathBuf> = source.graph.files().map(Path::to_path_buf).collect();
         let file_refs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
 
@@ -229,12 +242,6 @@ impl Shared<'_> {
                 "most files have zero churn in the selected window; churn may be less informative",
             );
         }
-        if source.skipped > 0 {
-            warn(
-                "files_skipped",
-                "one or more files were skipped during analysis",
-            );
-        }
         // Each section is ranked on its own, so each needs enough files.
         if files.len() < self.cli.min_files {
             eprintln!(
@@ -309,9 +316,11 @@ fn read_history(
                 count,
                 max_commit_files,
             } => {
-                eprintln!(
-                    "stud-finder: {count} bulk commits (> {max_commit_files} files) skipped from coupling"
-                );
+                if cli.verbose {
+                    eprintln!(
+                        "stud-finder: {count} bulk commits (> {max_commit_files} files) skipped from coupling"
+                    );
+                }
                 (
                     "temporal_coupling_bulk_commits_skipped",
                     format!(
