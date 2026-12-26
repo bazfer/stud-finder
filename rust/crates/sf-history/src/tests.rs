@@ -2,7 +2,7 @@
 
 use super::*;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// One file entry (added, deleted, path) in a fake git-log commit.
 type FakeEntry<'a> = (&'a str, &'a str, &'a str);

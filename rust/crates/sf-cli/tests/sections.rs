@@ -175,3 +175,64 @@ fn the_reported_repo_is_an_absolute_path() {
     let json = json(&with_dots, &[]);
     assert_eq!(json["meta"]["repo"], tmp.path().to_str().unwrap());
 }
+
+#[test]
+fn git_variables_and_the_history_cache() {
+    let tmp = repo(1);
+    let root = tmp.path();
+    // One hash with two contents: HEAD is replaced by a commit that adds
+    // more lines.
+    std::fs::write(root.join("b.rb"), "puts 1\nputs 2\nputs 3\n").unwrap();
+    git(root, &["add", "b.rb"]);
+    git(root, &["commit", "-q", "--amend", "-m", "longer"]);
+    git(root, &["replace", "HEAD@{1}", "HEAD"]);
+    git(root, &["reset", "-q", "--soft", "HEAD@{1}"]);
+
+    let churn = |variable: Option<&str>, args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_stud-finder"));
+        command.arg(root).args(["--output", "json"]).args(args);
+        if let Some(name) = variable {
+            command.env(name, "1");
+        }
+        let out = command.output().unwrap();
+        let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+        row(&json, "ruby", "b.rb")["churn_lines"].as_u64().unwrap()
+    };
+    for variable in [None, Some("GIT_NO_REPLACE_OBJECTS"), None] {
+        let expected = if variable.is_some() { 1 } else { 3 };
+        assert_eq!(churn(variable, &["--no-cache"]), expected);
+        assert_eq!(churn(variable, &[]), expected, "empty or stale cache");
+        assert_eq!(churn(variable, &[]), expected, "warm cache");
+    }
+
+    // The cache doesn't cover these, so it isn't used.
+    let cache = root.join(".git/stud-finder");
+    std::fs::remove_dir_all(&cache).unwrap();
+    churn(Some("GIT_GRAFT_FILE"), &[]);
+    churn(Some("GIT_REPLACE_REF_BASE"), &[]);
+    assert!(!cache.exists());
+}
+
+#[test]
+fn history_cache_holds_no_settings_or_variables() {
+    let tmp = repo(1);
+    let root = tmp.path();
+    git(root, &["config", "core.example", "secret-setting"]);
+    let out = Command::new(env!("CARGO_BIN_EXE_stud-finder"))
+        .arg(root)
+        .env("GIT_EXAMPLE_TOKEN", "secret-variable")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+
+    let files: Vec<_> = std::fs::read_dir(root.join(".git/stud-finder"))
+        .unwrap()
+        .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(files.len(), 2);
+    for file in files {
+        let text = String::from_utf8_lossy(&file);
+        assert!(text.contains("a.js"));
+        assert!(!text.contains("secret") && !text.contains("GIT_"), "{text}");
+    }
+}

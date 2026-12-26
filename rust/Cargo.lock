@@ -860,9 +860,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sf-gitlog"
+version = "0.8.1"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "sf-history"
 version = "0.8.1"
 dependencies = [
+ "sf-gitlog",
  "tempfile",
 ]
 
@@ -883,6 +891,7 @@ name = "sf-newness"
 version = "0.8.1"
 dependencies = [
  "libc",
+ "sf-gitlog",
  "tempfile",
 ]
 

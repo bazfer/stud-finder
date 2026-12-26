@@ -17,6 +17,7 @@ walkdir = "2"
 sf-core = { path = "crates/sf-core" }
 sf-coverage = { path = "crates/sf-coverage" }
 sf-gate = { path = "crates/sf-gate" }
+sf-gitlog = { path = "crates/sf-gitlog" }
 sf-history = { path = "crates/sf-history" }
 sf-js = { path = "crates/sf-js" }
 sf-newness = { path = "crates/sf-newness" }

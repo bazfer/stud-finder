@@ -31,6 +31,7 @@ fn cfg_at(now_epoch: u64) -> NewnessConfig {
         days: DEFAULT_DAYS,
         min_commits: DEFAULT_MIN_COMMITS,
         now_epoch,
+        use_cache: false,
     }
 }
 
@@ -322,6 +323,7 @@ fn analyze_over_real_repo_matches_hand_computed_metadata() {
         days: 30,
         min_commits: 3,
         now_epoch: now,
+        use_cache: false,
     };
     let report = analyze(repo, &files, cfg);
     assert!(report.succeeded, "git ran cleanly");
@@ -443,6 +445,7 @@ fn analyze_over_real_repo_subdirectory_rebases_paths_correctly() {
         days: 30,
         min_commits: 3,
         now_epoch: now,
+        use_cache: false,
     };
     // Scan from the subdirectory — this is what sf-cli does when
     // scanning app/ instead of the repo root.

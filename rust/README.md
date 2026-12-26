@@ -45,7 +45,7 @@ These are deliberate:
   trunk or branch in that repo. The Ruby version looks for a score of 0.75 or
   more, which many repos rarely reach. When evidence is missing for the whole
   scan (`--no-newness`, or a shallow clone that can't be completed), every
-  trunk and branch file is reported, which fails a run with `--enforce`.
+  trunk and branch file that wasn't escalated is reported, which fails a run with `--enforce`.
 - **Folders with fewer than five files, or outside git,** can be scanned, with
   a warning. The Ruby version refuses them.
 - **`--coverage` with `--ruby-coverage`** is an error. The Ruby version uses
@@ -54,6 +54,9 @@ These are deliberate:
   their order undefined.
 - **Errors in options** exit with status 2, not 1.
 - **JSON** output is indented.
+- **Git history** is kept in the repo's `.git/stud-finder` folder, so later
+  scans only read new commits. The folder is safe to delete, and `--no-cache`
+  neither reads nor writes it.
 
 ## Layout
 
@@ -62,6 +65,7 @@ These are deliberate:
 | `sf-core` | File list and dependency graph |
 | `sf-ruby` | Ruby references and complexity, using Prism |
 | `sf-js` | JavaScript and TypeScript imports and complexity, using oxc |
+| `sf-gitlog` | Reads and caches what each commit changed |
 | `sf-history` | Churn and temporal coupling from `git log` |
 | `sf-newness` | File age, for the new-file rules and evidence |
 | `sf-coverage` | SimpleCov, LCOV and Cobertura reports |

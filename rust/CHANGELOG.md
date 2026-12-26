@@ -3,6 +3,14 @@
 Changes to the Rust version of stud-finder. The Ruby gem has
 [its own changelog](../CHANGELOG.md).
 
+## Unreleased
+
+- Scans of repos with a long git history are faster, and repeat scans much
+  faster. What each commit changed is kept in the repo's `.git/stud-finder`
+  folder; `--no-cache` turns that off. Keeping git history between scans is
+  Saugat Khadka's idea, from
+  [#72](https://github.com/bazfer/stud-finder/pull/72).
+
 ## 0.8.1
 
 - A path that doesn't exist, or isn't a folder, is now an error with exit

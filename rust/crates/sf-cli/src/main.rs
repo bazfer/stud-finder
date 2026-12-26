@@ -113,6 +113,9 @@ struct Cli {
     /// scorer's placeholder.
     #[arg(long = "no-newness", action = clap::ArgAction::SetTrue)]
     no_newness: bool,
+    /// Don't read or write the git history kept in `.git/stud-finder`.
+    #[arg(long = "no-cache", action = clap::ArgAction::SetTrue)]
+    no_cache: bool,
     /// Disable the automatic `git fetch --unshallow` on shallow
     /// clones. The default behaviour (matching Ruby) is to attempt
     /// an unshallow once per scan with a 45-second timeout when
