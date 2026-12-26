@@ -1,8 +1,9 @@
 # stud-finder in Rust
 
-A port of stud-finder that gives the same scores as the Ruby version, much
-faster and without needing Ruby, Node, ESLint or dependency-cruiser. It
-needs only `git`.
+A port of stud-finder that scores files like the Ruby version, apart from
+the differences below, and runs much faster. Running it takes only `git`:
+no Ruby, Node, ESLint or dependency-cruiser. Building it takes Rust 1.85 or
+later.
 
 The Ruby version at the repo root is still the one that gets released.
 
@@ -36,8 +37,8 @@ These are deliberate:
 - **`.mjs` and `.cjs` files** are scanned.
 - **`edges`** shows the same scores as the main scan. The Ruby version leaves
   out temporal coupling there.
-- **Small repos and folders outside git** can be scanned, with a warning. The
-  Ruby version refuses them.
+- **Folders with fewer than five files, or outside git,** can be scanned, with
+  a warning. The Ruby version refuses them.
 - **`--coverage` with `--ruby-coverage`** is an error. The Ruby version uses
   whichever comes last.
 - **Equal values** are ordered by path in `edges`. The Ruby version leaves
