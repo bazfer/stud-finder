@@ -2,10 +2,9 @@
 
 require 'open3'
 require 'pathname'
-require 'set'
 
 module StudFinder
-  # rubocop:disable Metrics/ClassLength
+  # rubocop:disable-next Metrics/ClassLength
   class Newness
     DEFAULT_DAYS = 30
     DEFAULT_MIN_COMMITS = 3
@@ -308,5 +307,4 @@ module StudFinder
       unknown_lineage || within_age_window || low_commit_count
     end
   end
-  # rubocop:enable Metrics/ClassLength
 end

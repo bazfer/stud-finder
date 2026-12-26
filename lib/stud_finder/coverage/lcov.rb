@@ -1,7 +1,5 @@
 # frozen_string_literal: true
 
-require 'set'
-
 module StudFinder
   module Coverage
     class Lcov

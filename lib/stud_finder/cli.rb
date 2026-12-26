@@ -5,7 +5,6 @@ require 'json'
 require 'open3'
 require 'optparse'
 require 'pathname'
-require 'set'
 require 'time'
 require_relative 'churn'
 require_relative 'temporal_coupling'
@@ -25,7 +24,7 @@ require_relative 'scorer'
 require_relative 'version'
 
 module StudFinder
-  # rubocop:disable Metrics/ClassLength
+  # rubocop:disable-next Metrics/ClassLength
   class CLI
     OUTPUT_FORMATS = %w[table json markdown csv].freeze
     CLASS_RANK = { 'trunk' => 3, 'branch' => 2, 'leaf' => 1 }.freeze
@@ -202,7 +201,7 @@ module StudFinder
 
     private
 
-    # rubocop:disable Metrics/AbcSize, Metrics/BlockLength, Metrics/MethodLength
+    # rubocop:disable-next Metrics/AbcSize, Metrics/BlockLength, Metrics/MethodLength
     def option_parser
       OptionParser.new do |opts|
         opts.banner = 'Usage: stud-finder [PATH] [OPTIONS]'
@@ -316,7 +315,6 @@ module StudFinder
         end
       end
     end
-    # rubocop:enable Metrics/AbcSize, Metrics/BlockLength, Metrics/MethodLength
 
     # rubocop:disable Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
     def parse_weights(value)
@@ -520,7 +518,7 @@ module StudFinder
                   coupling: coupling)
     end
 
-    # rubocop:disable Metrics/ParameterLists
+    # rubocop:disable-next Metrics/ParameterLists
     def score_group(files, fan_in, fan_out, edges, complexity, churn_result, loc, skipped_files, coverage_payload,
                     language_by_file: {}, extra_warnings: [], coupling: nil)
       progress("normalizing + scoring #{files.length} files...")
@@ -551,7 +549,6 @@ module StudFinder
         weights: scorer.normalized_weights
       )
     end
-    # rubocop:enable Metrics/ParameterLists
 
     def apply_newness(files, edges, rows, coverage_result = nil)
       metadata = if @options[:newness] && Newness.shallow_repository?(@repo_path)
@@ -1021,5 +1018,4 @@ module StudFinder
       "...#{partner[-37..]}"
     end
   end
-  # rubocop:enable Metrics/ClassLength
 end

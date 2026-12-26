@@ -1,11 +1,10 @@
 # frozen_string_literal: true
 
 require 'rubocop'
-require 'set'
 require_relative 'rails_inference'
 
 module StudFinder
-  # rubocop:disable Metrics/ClassLength
+  # rubocop:disable-next Metrics/ClassLength
   class FanIn
     Result = Struct.new(:counts, :fan_out_counts, :edges, :warnings, keyword_init: true)
     ReferenceCandidate = Struct.new(:namespace, :name, :absolute, :candidates, keyword_init: true)
@@ -268,5 +267,4 @@ module StudFinder
       root == 'app' ? remaining[1..] : remaining
     end
   end
-  # rubocop:enable Metrics/ClassLength
 end

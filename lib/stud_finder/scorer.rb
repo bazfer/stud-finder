@@ -4,7 +4,7 @@ require_relative 'dispersion_warnings'
 require_relative 'normalizer'
 
 module StudFinder
-  # rubocop:disable Metrics/ClassLength
+  # rubocop:disable-next Metrics/ClassLength
   class Scorer
     DEFAULT_WEIGHTS = {
       fan_in: 0.19, fan_out: 0.095, complexity: 0.2375, churn: 0.2375, coverage: 0.095,
@@ -263,5 +263,4 @@ module StudFinder
       end
     end
   end
-  # rubocop:enable Metrics/ClassLength
 end

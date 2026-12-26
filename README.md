@@ -44,7 +44,7 @@ gem 'stud-finder', git: 'https://github.com/bazfer/stud-finder'
 
 Or clone and run directly.
 
-**Requirements:** Ruby >= 3.2. For JavaScript support, install `dependency-cruiser` and `eslint` in the target project (`npm install -D dependency-cruiser eslint`).
+**Requirements:** Ruby >= 3.3. For JavaScript support, install `dependency-cruiser` and `eslint` in the target project (`npm install -D dependency-cruiser eslint`).
 
 ---
 
