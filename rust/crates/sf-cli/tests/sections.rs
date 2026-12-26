@@ -212,3 +212,27 @@ fn git_variables_and_the_history_cache() {
     churn(Some("GIT_REPLACE_REF_BASE"), &[]);
     assert!(!cache.exists());
 }
+
+#[test]
+fn history_cache_holds_no_settings_or_variables() {
+    let tmp = repo(1);
+    let root = tmp.path();
+    git(root, &["config", "core.example", "secret-setting"]);
+    let out = Command::new(env!("CARGO_BIN_EXE_stud-finder"))
+        .arg(root)
+        .env("GIT_EXAMPLE_TOKEN", "secret-variable")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+
+    let files: Vec<_> = std::fs::read_dir(root.join(".git/stud-finder"))
+        .unwrap()
+        .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(files.len(), 2);
+    for file in files {
+        let text = String::from_utf8_lossy(&file);
+        assert!(text.contains("a.js"));
+        assert!(!text.contains("secret") && !text.contains("GIT_"), "{text}");
+    }
+}

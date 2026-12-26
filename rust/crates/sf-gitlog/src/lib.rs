@@ -213,8 +213,9 @@ fn trim_newlines(mut text: &[u8]) -> &[u8] {
 struct Cache {
     path: PathBuf,
     /// Everything besides the commit itself that affects the output. A cache
-    /// with another key is ignored and replaced.
-    key: Vec<u8>,
+    /// with another key is ignored and replaced. Only a hash, because
+    /// settings and environment variables can hold credentials.
+    key: [u8; 8],
 }
 
 impl Cache {
@@ -231,7 +232,7 @@ impl Cache {
             path: git_dir
                 .join("stud-finder")
                 .join(format!("history-{:016x}", name.finish())),
-            key: cache_key(repo, &git_dir, query, prefix)?,
+            key: checksum(&cache_key(repo, &git_dir, query, prefix)?),
         })
     }
 
@@ -274,14 +275,14 @@ impl Cache {
     }
 
     fn start(&self) -> Vec<u8> {
-        let mut start = format!("{CACHE_HEADER}\n{}\n", self.key.len()).into_bytes();
-        start.extend(&self.key);
+        let mut start = format!("{CACHE_HEADER}\n").into_bytes();
+        start.extend(self.key);
         start
     }
 }
 
-/// Catches damaged files. A Rust release that hashes differently only means
-/// reading the history again.
+/// A Rust release that hashes differently only means reading the history
+/// again.
 fn checksum(content: &[u8]) -> [u8; 8] {
     let mut hasher = DefaultHasher::new();
     hasher.write(content);
