@@ -1,59 +1,43 @@
-//! Minimal snake_case → PascalCase + singularize pass for Rails association
-//! arguments.
-//!
-//! This is intentionally much smaller than ActiveSupport's inflector.
-//! Coverage:
-//!
-//! - `:user` → `User`
-//! - `:user_role` → `UserRole`
-//! - `:comments` (plural = true) → `Comment`
-//! - `:companies` (plural = true) → `Company`
-//! - `:user_roles` (plural = true) → `UserRole`
-//!
-//! Unknown irregular plurals (`people`, `children`, `octopi`) fall back to
-//! naïve `-s`/`-es`/`-ies` rules and will produce wrong class names for
-//! those. A richer inflector lands with the sf-ruby full extractor; this
-//! first slice covers the common 95%.
+//! The small inflection heuristics Ruby `StudFinder::RailsInference` uses.
+//! These aren't Rails' rules: a wrong guess just doesn't match any file.
 
-/// Inflect an association symbol into its implied class name.
-///
-/// `name` is the symbol as written (`"user"`, `"user_roles"`).
-/// `plural` is true for `has_many` and `has_and_belongs_to_many`; the name
-/// gets singularized before the Pascal pass.
-pub fn associate_to_class(name: &str, plural: bool) -> String {
-    let singular = if plural {
-        singularize(name)
-    } else {
-        name.to_string()
-    };
-    pascalize(&singular)
-}
-
-fn singularize(name: &str) -> String {
-    if let Some(stem) = name.strip_suffix("ies") {
-        return format!("{stem}y");
-    }
-    if let Some(stem) = name.strip_suffix("ses") {
-        return format!("{stem}s");
-    }
-    if let Some(stem) = name.strip_suffix('s') {
-        return stem.to_string();
-    }
-    name.to_string()
-}
-
-fn pascalize(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    for part in name.split('_') {
+/// `user_role` → `UserRole`. Like Ruby's `capitalize`, this lowercases the
+/// rest of each part, so `HTTPClient` becomes `Httpclient`.
+pub fn camelize(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for part in segment.split('_') {
         let mut chars = part.chars();
         if let Some(first) = chars.next() {
-            for c in first.to_uppercase() {
-                out.push(c);
-            }
-            out.push_str(chars.as_str());
+            out.extend(first.to_uppercase());
+            out.push_str(&chars.as_str().to_lowercase());
         }
     }
     out
+}
+
+pub fn singularize(word: &str) -> String {
+    let irregular = match word.to_lowercase().as_str() {
+        "people" => Some("person"),
+        "children" => Some("child"),
+        "men" => Some("man"),
+        "women" => Some("woman"),
+        "mice" => Some("mouse"),
+        "geese" => Some("goose"),
+        _ => None,
+    };
+    if let Some(singular) = irregular {
+        return singular.to_string();
+    }
+    if ["ses", "xes", "zes", "ches", "shes"]
+        .iter()
+        .any(|suffix| word.ends_with(suffix))
+    {
+        return word[..word.len() - 2].to_string();
+    }
+    if let Some(stem) = word.strip_suffix("ies") {
+        return format!("{stem}y");
+    }
+    word.strip_suffix('s').unwrap_or(word).to_string()
 }
 
 #[cfg(test)]
@@ -61,34 +45,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn plain_symbol() {
-        assert_eq!(associate_to_class("user", false), "User");
+    fn camelizes_like_ruby_capitalize() {
+        assert_eq!(camelize("user_role"), "UserRole");
+        assert_eq!(camelize("HTTP_client"), "HttpClient");
+        assert_eq!(camelize("_leading"), "Leading");
     }
 
     #[test]
-    fn snake_case() {
-        assert_eq!(associate_to_class("user_role", false), "UserRole");
-    }
-
-    #[test]
-    fn plural_trailing_s() {
-        assert_eq!(associate_to_class("comments", true), "Comment");
-    }
-
-    #[test]
-    fn plural_ies_to_y() {
-        assert_eq!(associate_to_class("companies", true), "Company");
-    }
-
-    #[test]
-    fn plural_snake_case() {
-        assert_eq!(associate_to_class("user_roles", true), "UserRole");
-    }
-
-    #[test]
-    fn plural_flag_is_safe_on_nonplural_names() {
-        // `user` matches none of the suffix patterns (not `s`, `es`, or `ies`),
-        // so passing `plural=true` leaves it alone — we don't over-strip.
-        assert_eq!(associate_to_class("user", true), "User");
+    fn singularizes_with_the_ruby_heuristics() {
+        for (plural, singular) in [
+            ("comments", "comment"),
+            ("statuses", "status"),
+            ("boxes", "box"),
+            ("branches", "branch"),
+            ("categories", "category"),
+            ("people", "person"),
+            ("sheep", "sheep"),
+        ] {
+            assert_eq!(singularize(plural), singular);
+        }
     }
 }

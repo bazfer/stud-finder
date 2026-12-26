@@ -177,11 +177,7 @@ struct Cli {
     /// revision rejected zero.
     #[arg(long, default_value_t = sf_history::BULK_COMMIT_THRESHOLD)]
     coupling_max_commit_files: usize,
-    /// Disable Rails association/string fan-in inference. Accepted
-    /// for parity with Ruby — the Rust port does not yet perform
-    /// Rails-specific inference, so this flag is a no-op today. It
-    /// is wired here so automation targeting Ruby's option set
-    /// passes through without failing.
+    /// Disable Rails association/string fan-in inference.
     #[arg(long = "no-rails-inference", action = clap::ArgAction::SetTrue)]
     no_rails_inference: bool,
     /// dependency-cruiser timeout in seconds. Accepted for parity
@@ -295,7 +291,7 @@ fn main() -> Result<()> {
     // distribution and depress Ruby percentiles). sf-js builds its own
     // graph in a later slice; each language gets its own ranking
     // section, matching the Ruby implementation.
-    let (graph, complexity, ruby_skipped) = build_signals(&path, &files);
+    let (graph, complexity, ruby_skipped) = build_signals(&path, &files, !cli.no_rails_inference);
 
     // Pull churn + coupling from git history over the same registered
     // Ruby files. A non-git-repo or missing `git` degrades to zero
@@ -1508,10 +1504,12 @@ fn is_auto_generated(abs: &Path) -> bool {
 fn build_signals(
     root: &Path,
     files: &[FileRef],
+    rails_inference: bool,
 ) -> (DependencyGraph, HashMap<PathBuf, usize>, usize) {
     let mut graph = DependencyGraph::new();
     let mut complexity: HashMap<PathBuf, usize> = HashMap::new();
     let mut skipped = 0usize;
+    let mut facts = Vec::new();
     // Read + pre-flight-parse every Ruby file. Files with prism parse
     // errors are EXCLUDED from the scored population entirely — not
     // just from the complexity map. Imputation would otherwise leave a
@@ -1529,12 +1527,10 @@ fn build_signals(
                 continue;
             }
         };
-        match analyze_ruby_source(&source) {
-            Analysis::Included(refs, cx) => {
+        match analyze_ruby_source(&source, rails_inference) {
+            Analysis::Included(file_facts, cx) => {
                 graph.register_file(file.path.clone());
-                for r in refs {
-                    graph.add_reference(file.path.clone(), r.name);
-                }
+                facts.push((file.path.clone(), file_facts));
                 complexity.insert(file.path.clone(), cx);
             }
             Analysis::Excluded => {
@@ -1546,7 +1542,19 @@ fn build_signals(
             }
         }
     }
+    link_ruby_files(&mut graph, facts);
     (graph, complexity, skipped)
+}
+
+fn link_ruby_files(graph: &mut DependencyGraph, facts: Vec<(PathBuf, sf_ruby::FileFacts)>) {
+    for file in sf_ruby::resolve(facts) {
+        for target in file.dependencies {
+            graph.add_path_edge(file.path.clone(), target);
+        }
+        for target in file.referenced {
+            graph.add_fan_in_source(target, file.path.clone());
+        }
+    }
 }
 
 /// Outcome of a per-file Ruby pre-flight. `Included` carries the refs
@@ -1554,17 +1562,16 @@ fn build_signals(
 /// couldn't parse cleanly — those files leave the scored population
 /// entirely, matching Ohm's exclusion-not-imputation policy on PR #78.
 enum Analysis {
-    Included(Vec<sf_ruby::RubyRef>, usize),
+    Included(sf_ruby::FileFacts, usize),
     Excluded,
 }
 
-fn analyze_ruby_source(source: &str) -> Analysis {
+fn analyze_ruby_source(source: &str, rails_inference: bool) -> Analysis {
     let report = sf_ruby::max_complexity(source);
     if !report.parsed_cleanly {
         return Analysis::Excluded;
     }
-    let refs = sf_ruby::extract_refs(Path::new(""), source);
-    Analysis::Included(refs, report.complexity)
+    Analysis::Included(sf_ruby::extract(source, rails_inference), report.complexity)
 }
 
 /// Load a coverage report when `--coverage <path>` is supplied.
@@ -1685,9 +1692,9 @@ mod tests {
               end
             end
         "#;
-        match analyze_ruby_source(src) {
-            Analysis::Included(refs, cx) => {
-                assert!(refs.iter().any(|r| r.name == "Payment"));
+        match analyze_ruby_source(src, true) {
+            Analysis::Included(facts, cx) => {
+                assert!(facts.references.iter().any(|r| r.name == "Payment"));
                 assert!(cx >= 2, "if adds +1, so complexity >= 2; got {cx}");
             }
             Analysis::Excluded => panic!("clean source should be Included"),
@@ -1703,7 +1710,7 @@ mod tests {
         // this source.
         let src = "class Foo\n  this is: not; valid! ruby !!\nend\n";
         assert!(
-            matches!(analyze_ruby_source(src), Analysis::Excluded),
+            matches!(analyze_ruby_source(src, true), Analysis::Excluded),
             "a file with prism parse errors must produce Excluded"
         );
     }
@@ -1724,31 +1731,23 @@ mod tests {
         let clean_c = "class C\n  def m; 1; end\nend\n";
         let broken = "class Broken\n  this is: not; valid! ruby !!\nend\n";
 
-        let include = |graph: &mut DependencyGraph,
-                       cx: &mut HashMap<PathBuf, usize>,
-                       path: &str,
-                       source: &str| {
-            if let Analysis::Included(refs, c) = analyze_ruby_source(source) {
-                let p = PathBuf::from(path);
-                graph.register_file(p.clone());
-                for r in refs {
-                    graph.add_reference(p.clone(), r.name);
+        let build = |sources: &[(&str, &str)]| {
+            let mut graph = DependencyGraph::new();
+            let mut complexity = HashMap::new();
+            let mut facts = Vec::new();
+            for (path, source) in sources {
+                if let Analysis::Included(file_facts, cx) = analyze_ruby_source(source, true) {
+                    graph.register_file(path);
+                    complexity.insert(PathBuf::from(path), cx);
+                    facts.push((PathBuf::from(path), file_facts));
                 }
-                cx.insert(p, c);
             }
+            link_ruby_files(&mut graph, facts);
+            (graph, complexity)
         };
-
-        let (mut g_mixed, mut cx_mixed) = (DependencyGraph::new(), HashMap::new());
-        include(&mut g_mixed, &mut cx_mixed, "a.rb", clean_a);
-        include(&mut g_mixed, &mut cx_mixed, "b.rb", clean_b);
-        include(&mut g_mixed, &mut cx_mixed, "c.rb", clean_c);
-        // Broken file is offered but must be dropped by Analysis::Excluded.
-        include(&mut g_mixed, &mut cx_mixed, "broken.rb", broken);
-
-        let (mut g_clean, mut cx_clean) = (DependencyGraph::new(), HashMap::new());
-        include(&mut g_clean, &mut cx_clean, "a.rb", clean_a);
-        include(&mut g_clean, &mut cx_clean, "b.rb", clean_b);
-        include(&mut g_clean, &mut cx_clean, "c.rb", clean_c);
+        let clean = [("a.rb", clean_a), ("b.rb", clean_b), ("c.rb", clean_c)];
+        let (g_clean, cx_clean) = build(&clean);
+        let (g_mixed, cx_mixed) = build(&[clean[0], clean[1], clean[2], ("broken.rb", broken)]);
 
         let scorer = Scorer::new();
         let mixed_rows = scorer.score_with_signals(Signals {
